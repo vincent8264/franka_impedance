@@ -3,10 +3,23 @@
 from importlib.metadata import version
 
 
-def make_runner(env, seed, iterations=1, save_interval=1, log_dir=None, step_trace=None,
-                *, experiment_name="direct_grasp", num_steps_per_env=24, gamma=0.99, init_std=0.3):
+def make_runner(
+    env,
+    seed,
+    iterations=1,
+    save_interval=1,
+    log_dir=None,
+    step_trace=None,
+    *,
+    experiment_name="direct_grasp",
+    num_steps_per_env=24,
+    gamma=0.99,
+    init_std=0.3,
+    hidden_dims=(64, 64),
+    num_learning_epochs=2,
+    num_mini_batches=2,
+):
     import torch
-
     from isaaclab_rl.rsl_rl import (
         RslRlMLPModelCfg,
         RslRlOnPolicyRunnerCfg,
@@ -19,12 +32,24 @@ def make_runner(env, seed, iterations=1, save_interval=1, log_dir=None, step_tra
     class TracedWrapper(RslRlVecEnvWrapper):
         def step(self, actions):
             result = super().step(actions)
-            if not (torch.isfinite(result[0]["policy"]).all() & torch.isfinite(result[1]).all()):
+            if not (
+                torch.isfinite(result[0]["policy"]).all()
+                & torch.isfinite(result[1]).all()
+            ):
                 raise RuntimeError("Nonfinite observation or reward during PPO.")
             saturation = (actions.abs() >= 1.0).float()
-            step_trace.append(torch.stack((result[1].mean(), saturation[:, :7].mean(), saturation[:, 7].mean())))
+            step_trace.append(
+                torch.stack(
+                    (
+                        result[1].mean(),
+                        saturation[:, :7].mean(),
+                        saturation[:, 7].mean(),
+                    )
+                )
+            )
             return result
 
+    dims = list(hidden_dims)
     cfg = RslRlOnPolicyRunnerCfg(
         device=env.device,
         seed=seed,
@@ -34,19 +59,23 @@ def make_runner(env, seed, iterations=1, save_interval=1, log_dir=None, step_tra
         experiment_name=experiment_name,
         obs_groups={"actor": ["policy"], "critic": ["policy"]},
         actor=RslRlMLPModelCfg(
-            hidden_dims=[64, 64],
+            hidden_dims=dims,
             activation="elu",
             obs_normalization=True,
-            distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=init_std),
+            distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(
+                init_std=init_std
+            ),
         ),
-        critic=RslRlMLPModelCfg(hidden_dims=[64, 64], activation="elu", obs_normalization=True),
+        critic=RslRlMLPModelCfg(
+            hidden_dims=dims, activation="elu", obs_normalization=True
+        ),
         algorithm=RslRlPpoAlgorithmCfg(
             value_loss_coef=1.0,
             use_clipped_value_loss=True,
             clip_param=0.2,
             entropy_coef=0.005,
-            num_learning_epochs=2,
-            num_mini_batches=2,
+            num_learning_epochs=num_learning_epochs,
+            num_mini_batches=num_mini_batches,
             learning_rate=3e-4,
             schedule="fixed",
             gamma=gamma,
@@ -57,13 +86,15 @@ def make_runner(env, seed, iterations=1, save_interval=1, log_dir=None, step_tra
     )
     cfg = handle_deprecated_rsl_rl_cfg(cfg, version("rsl-rl-lib"))
     wrapper = RslRlVecEnvWrapper if step_trace is None else TracedWrapper
-    return OnPolicyRunner(wrapper(env, clip_actions=1.0), cfg.to_dict(), log_dir, device=env.device)
+    return OnPolicyRunner(
+        wrapper(env, clip_actions=1.0), cfg.to_dict(), log_dir, device=env.device
+    )
 
 
-def load_actor(env, checkpoint, seed):
+def load_actor(env, checkpoint, seed, *, hidden_dims=(64, 64)):
     import torch
 
-    runner = make_runner(env, seed)
+    runner = make_runner(env, seed, hidden_dims=hidden_dims)
     saved = torch.load(checkpoint, weights_only=True, map_location=env.device)
     actor = runner.get_inference_policy(env.device)
     actor.load_state_dict(saved["actor_state_dict"])
