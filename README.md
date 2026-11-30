@@ -24,22 +24,137 @@ For RL training dependencies: `uv sync --locked --extra rsl-rl`.
 
 ## Run the project scene
 
-Run from the Isaac Lab checkout so `uv` uses its environment. If the checkouts
-are not siblings, replace the script path with its absolute path.
+Run the project scripts from the Isaac Lab checkout so `uv` uses its environment.
+In the commands below, replace `{project root}` with the absolute path to this
+repository (for example, `C:\Users\user\Documents\ECE 276C\franka_impedance`).
 
 ```powershell
-uv run --locked python ..\franka_impedance\scripts\run_grasp_scene.py --viz newton_gl
-uv run --locked python ..\franka_impedance\scripts\run_grasp_scene.py --viz none --max_steps 240
+uv run --locked python "{project root}\scripts\run_grasp_scene.py" --viz newton_gl
+uv run --locked python "{project root}\scripts\run_grasp_scene.py" --viz none --max_steps 240
 ```
 
 The runner supports `--gripper-effort`, `--episode-seconds`, and
 `--max-episodes`. Episodes default to 12 seconds; success means the cuboid
-stays 10 cm above the table for 0.5 seconds. Grasp control is not implemented
-yet.
+stays 10 cm above the table for 0.5 seconds. This scene runner uses a posture
+hold for inspection.
+
+## Direct RL smoke tests
+
+From the pinned Isaac Lab checkout:
+
+```powershell
+uv run --locked python "{project root}\scripts\train_direct_rl.py" --mode rollout --num-envs 2 --viz none
+uv run --locked python "{project root}\scripts\train_direct_rl.py" --mode contact --num-envs 1 --viz none
+uv run --locked python "{project root}\scripts\train_direct_rl.py" --mode ppo --num-envs 4 --iterations 1 --contact-reward --viz none
+```
+
+The policy reads the shared 46-element observation and supplies eight actions
+in `[-1, 1]` at 120 Hz. The arm actions scale to 10% of each effort limit
+before adding model gravity compensation. The shared effort interface clips
+the total command at the joint limits. Gravity compensation offsets the arm's
+weight without a position or velocity target. The gripper uses the driven
+finger's full effort range with positive effort opening and negative effort
+closing the fingers. These scales are initial settings for smoke testing.
+
+The authored cube is 0.2 kg with friction 0.5; episode resets randomize both
+properties by default as described below. The rollout test shortens the episode
+to one second to exercise timeout
+and automatic resets. Its success test moves the cube to a scripted height to
+exercise the shared 0.5-second clearance check.
+
+The contact test uses scripted cube and table placements to check Newton's
+filtered normal forces. With `--contact-reward`, lift shaping requires
+simultaneous cube contact on both fingers, and the completion bonus requires
+that contact throughout the 0.5-second clearance window. The shared geometric
+success flag is still used for termination. Without the flag, the reward uses
+temporary height-only lift and completion terms for smoke testing. PPO logs
+and checkpoints go under `logs/direct_grasp/`.
+
+## Object-property variation
+
+The scene, Direct RL trainer, and both evaluators accept `--mass-range MIN MAX`
+(kg) and `--friction-range MIN MAX` (Newton's single friction coefficient).
+Defaults are `0.1 0.5` kg and `0.2 0.8`, so randomization is enabled. Each
+environment samples one mass and one coefficient at every episode reset. A
+given seed, environment index, and episode number always produce the same
+pair, regardless of when other environments reset. The sampled properties are
+not added to the 46-element policy observation. Both evaluators record the
+ranges, seed, and each completed episode's sampled values in their JSON metrics.
+
+Train with contact reward and evaluate both baselines over the default
+distribution and seed:
+
+```powershell
+uv run --locked python "{project root}\\scripts\\train_direct_rl.py" --mode ppo --contact-reward --viz none
+uv run --locked python "{project root}\\scripts\\eval_direct_rl.py" --checkpoint "{checkpoint}" --episodes 16 --seed 42 --viz none
+uv run --locked python "{project root}\\scripts\\eval_cartesian_impedance.py" --episodes 16 --seed 42 --viz none
+```
+
+Newton uses one friction value rather than separate static and dynamic values.
+The default ranges are initial robustness settings, not tuned training settings.
+Pass `--mass-range 0.2 0.2 --friction-range 0.5 0.5` to reproduce nominal
+conditions. The scripted physics validation and gripper diagnostics set these
+nominal values explicitly. Use `--mode properties --num-envs 2` to check the
+default mass and friction readback from Newton after a partial reset.
+
+## Cartesian impedance baseline
+
+The fixed baseline uses the same Newton scene, task state, contact reward,
+effort limits, 120 Hz control rate, and success checks as Direct RL. The scene
+now uses eight physics substeps per control step. Earlier results linked below
+used one substep and need fresh evaluation for a matched comparison. The scene
+still produces the 46-element policy observation; the classical controller
+also uses the robot's model Jacobian to turn a Cartesian wrench into torques.
+It settles the cube for 36 steps, then approaches, descends, closes, lifts, and
+holds on a timed trajectory planned once from the settled cube position. A
+Cartesian spring and damper produces arm torques through the hand Jacobian;
+model gravity compensation is added by the shared environment. The gripper
+requests a fixed +1.05 N opening effort before closure and -17.5 N closing
+effort thereafter. The shared finger-limit guard may reduce those efforts near
+the joint limits. The gains and timing come from the nominal scripted physics
+validation and are not adjusted in response to object mass or friction.
+
+From the pinned Isaac Lab checkout:
+
+```powershell
+uv run --locked python "{project root}\scripts\eval_cartesian_impedance.py" --episodes 16 --num-envs 4 --seed 42 --metrics "{project root}\logs\impedance\nominal.json" --viz none
+```
+
+For one episode of step-level diagnostics, use `--episodes 1 --num-envs 1
+--diagnostics "{project root}\logs\impedance\nominal.csv"`. The evaluation
+prints the same success, return, and action-saturation metrics as the Direct RL
+evaluator. In a 16-episode seed-42 run, the fixed controller succeeded in all
+16 episodes under the default property ranges. A heavier, lower-friction range
+of 0.5-1.3 kg and 0.08-0.25 friction reduced contact-verified success to
+13/16. The [baseline results](results/README.md) include the metrics and
+sampled properties for these and two other distributions. The gripper
+joint-limit tolerance remains under investigation.
+
+## Impedance with residual RL
+
+The residual policy observes the shared robot/cube state plus the fixed
+controller's target error, current action, and episode progress. It learns
+small arm and finger effort corrections while the shared environment keeps
+the same grasp reward, object-property sampling, and success checks. Training
+and evaluation entry points are `scripts/train_residual_rl.py` and
+`scripts/eval_residual_rl.py`. The [residual RL guide](docs/residual_rl.md)
+describes the action scales, commands, and integration checks. The default
+property range is the 0.5-1.3 kg, 0.08-0.25 friction challenge case where the
+fixed controller achieved 13/16 contact-verified successes.
 
 ## Entry points
 
 - [run_grasp_scene.py](scripts/run_grasp_scene.py): launch and step the scene.
-- [grasp_scene_cfg.py](scripts/grasp_scene_cfg.py): Franka, table, and cuboid.
-- [effort_control.py](scripts/effort_control.py): shared arm torque and gripper effort interface.
-- [grasp_task.py](scripts/grasp_task.py): episode resets, success check, and observations.
+- [train_direct_rl.py](scripts/train_direct_rl.py): Direct RL rollout, contact probes, and PPO smoke test.
+- [eval_direct_rl.py](scripts/eval_direct_rl.py): evaluate a saved Direct RL policy.
+- [eval_cartesian_impedance.py](scripts/eval_cartesian_impedance.py): Baseline evaluation and diagnostics.
+- [train_residual_rl.py](scripts/train_residual_rl.py) and [eval_residual_rl.py](scripts/eval_residual_rl.py): residual PPO training and evaluation.
+- [validate_grasp_physics.py](scripts/validate_grasp_physics.py): scripted nominal grasp validation with measured applied effort.
+- [diagnose_grasp_handoff.py](scripts/diagnose_grasp_handoff.py) and [diagnose_gripper_limits.py](scripts/diagnose_gripper_limits.py): specialized diagnostics.
+
+Reusable code lives in [scripts/franka_impedance](scripts/franka_impedance):
+`cfg` holds the scene, `controllers` the effort and grasp controllers,
+`envs` the shared task and Direct RL environment, `rl` the PPO runner,
+`diagnostics` the recorders, and `testing` the smoke fixtures. This follows
+Isaac Lab's separation of runnable scripts and task modules while keeping the
+package importable when scripts are run by path, without an installation step.
