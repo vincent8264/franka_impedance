@@ -1,20 +1,29 @@
 """Direct effort control for the shared Franka grasp-and-lift task."""
 
 import torch
-
 from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
+from isaaclab.utils.math import quat_apply
 from isaaclab_newton.physics import NewtonCfg
 from isaaclab_newton.sensors.contact_sensor import ContactSensorCfg
 
-from franka_impedance.cfg.physics import PHYSICS_SUBSTEPS
-from franka_impedance.controllers.effort_control import EFFORT_JOINT_NAMES, FrankaEffortControl
-from franka_impedance.envs.grasp_rewards import grasp_reward
 from franka_impedance.cfg.grasp_scene_cfg import GraspSceneCfg
-from franka_impedance.envs.grasp_task import GraspEpisodes, GraspObservations, OBSERVATION_DIM
-from franka_impedance.envs.object_properties import DEFAULT_FRICTION_RANGE, DEFAULT_MASS_RANGE_KG
-
+from franka_impedance.cfg.physics import PHYSICS_SUBSTEPS
+from franka_impedance.controllers.effort_control import (
+    EFFORT_JOINT_NAMES,
+    FrankaEffortControl,
+)
+from franka_impedance.envs.grasp_rewards import grasp_reward
+from franka_impedance.envs.grasp_task import (
+    OBSERVATION_DIM,
+    GraspEpisodes,
+    GraspObservations,
+)
+from franka_impedance.envs.object_properties import (
+    DEFAULT_FRICTION_RANGE,
+    DEFAULT_MASS_RANGE_KG,
+)
 
 FINGER_PARENT = (
     "{ENV_REGEX_NS}/Robot/Geometry/panda_link0/panda_link1/panda_link2/panda_link3/"
@@ -37,13 +46,16 @@ class ContactGraspSceneCfg(GraspSceneCfg):
 @configclass
 class DirectGraspCfg(DirectRLEnvCfg):
     scene = GraspSceneCfg(num_envs=4, env_spacing=2.0)
-    sim = SimulationCfg(dt=1.0 / 120.0, physics=NewtonCfg(num_substeps=PHYSICS_SUBSTEPS))
+    sim = SimulationCfg(
+        dt=1.0 / 120.0, physics=NewtonCfg(num_substeps=PHYSICS_SUBSTEPS)
+    )
     decimation = 1
     episode_length_s = 12.0
     action_space = len(EFFORT_JOINT_NAMES)
     observation_space = OBSERVATION_DIM
     state_space = 0
     arm_effort_scale: float = 0.1
+    joint_damping: float = 0.0
     gravity_compensation: bool = True
     gripper_active_braking: bool = False
     object_mass_range: tuple[float, float] = DEFAULT_MASS_RANGE_KG
@@ -55,7 +67,9 @@ class DirectGraspEnv(DirectRLEnv):
 
     def __init__(self, cfg: DirectGraspCfg):
         if cfg.decimation != 1:
-            raise ValueError("The shared lift tracker requires one physics step per action.")
+            raise ValueError(
+                "The shared lift tracker requires one physics step per action."
+            )
         if not 0.0 < cfg.arm_effort_scale <= 1.0:
             raise ValueError("Arm effort scale must be in (0, 1].")
         super().__init__(cfg)
@@ -63,9 +77,18 @@ class DirectGraspEnv(DirectRLEnv):
         self.control = FrankaEffortControl(self.robot)
         self.observations = GraspObservations(self.scene)
         self.finger_joint_ids = self.observations.joint_ids[7:9]
+        self.finger_body_ids = self.robot.find_bodies(
+            ["panda_leftfinger", "panda_rightfinger"], preserve_order=True
+        )[0]
+        self.pad_offset = self.actions.new_tensor([0.0, 0.00758, 0.04525])
+        self.anchor_xy = torch.zeros((self.num_envs, 2), device=self.device)
         self.episodes = GraspEpisodes(
-            self.scene, self.physics_dt, cfg.episode_length_s, seed=cfg.seed,
-            mass_range=cfg.object_mass_range, friction_range=cfg.object_friction_range,
+            self.scene,
+            self.physics_dt,
+            cfg.episode_length_s,
+            seed=cfg.seed,
+            mass_range=cfg.object_mass_range,
+            friction_range=cfg.object_friction_range,
         )
         self.actions = torch.zeros_like(self.control.limits)
         self.grasp_hold_steps = torch.zeros_like(self.episodes.above_steps)
@@ -78,7 +101,9 @@ class DirectGraspEnv(DirectRLEnv):
 
     def _pre_physics_step(self, actions: torch.Tensor) -> None:
         if actions.shape != self.actions.shape:
-            raise ValueError(f"Expected actions with shape {tuple(self.actions.shape)}, got {tuple(actions.shape)}")
+            raise ValueError(
+                f"Expected actions with shape {tuple(self.actions.shape)}, got {tuple(actions.shape)}"
+            )
         self.actions.copy_(actions.clamp(-1.0, 1.0))
 
     def _apply_action(self) -> None:
@@ -90,19 +115,38 @@ class DirectGraspEnv(DirectRLEnv):
         finger_vel = self.robot.data.joint_vel.torch[:, self.finger_joint_ids]
         finger_limits = self.robot.data.joint_pos_limits.torch[:, self.finger_joint_ids]
         remaining_travel = torch.where(
-            opening[:, None], finger_limits[..., 1] - finger_pos, finger_pos - finger_limits[..., 0]
+            opening[:, None],
+            finger_limits[..., 1] - finger_pos,
+            finger_pos - finger_limits[..., 0],
         )
-        toward_limit = torch.where(opening[:, None], finger_vel, -finger_vel).clamp_min(0.0)
+        toward_limit = torch.where(opening[:, None], finger_vel, -finger_vel).clamp_min(
+            0.0
+        )
         # The driven finger moves both coupled fingers. Start reducing effort
         # earlier if either finger is already moving toward the commanded limit.
         projected_travel = remaining_travel - 2.0 * self.physics_dt * toward_limit
         limit_scale = (projected_travel.amin(dim=1) / 0.002).clamp(0.0, 1.0)
-        command[:, 7] = gripper_action * torch.where(opening, 1.05, 17.5) * limit_scale
+        if hasattr(self, "controller"):
+            gripper_scale = torch.where(opening, 1.05, 17.5)
+        else:
+            gripper_scale = torch.where(opening, 20.0, 35.0)
+        command[:, 7] = gripper_action * gripper_scale * limit_scale
         if self.cfg.gripper_active_braking:
-            command[:, 7] = self._brake_gripper(command[:, 7], finger_pos, finger_vel, finger_limits)
+            command[:, 7] = self._brake_gripper(
+                command[:, 7], finger_pos, finger_vel, finger_limits
+            )
         if self.cfg.gravity_compensation:
             # Feedforward model gravity only. The policy supplies all motion commands.
-            command[:, :7] += self.robot.data.gravity_compensation_forces.torch[:, self.control.arm_joint_ids]
+            command[:, :7] += self.robot.data.gravity_compensation_forces.torch[
+                :, self.control.arm_joint_ids
+            ]
+        if self.cfg.joint_damping > 0.0:
+            damping_weights = self.control.limits[:, :7] / 12.0
+            command[:, :7] -= (
+                self.cfg.joint_damping
+                * damping_weights
+                * self.robot.data.joint_vel.torch[:, self.control.arm_joint_ids]
+            )
         applied = self.control.apply(command)
         if self.step_recorder is not None:
             self.step_recorder.capture_effort(command, applied)
@@ -133,7 +177,9 @@ class DirectGraspEnv(DirectRLEnv):
 
     def _get_rewards(self) -> torch.Tensor:
         obs = self.observations.read()
-        distance = torch.linalg.vector_norm(obs["ee_pose_b"][:, :3] - obs["object_pose_b"][:, :3], dim=-1)
+        distance = torch.linalg.vector_norm(
+            obs["ee_pose_b"][:, :3] - obs["object_pose_b"][:, :3], dim=-1
+        )
         grasped = None
         left = right = None
         completion = self.reset_terminated
@@ -142,11 +188,59 @@ class DirectGraspEnv(DirectRLEnv):
             grasped = (left > 0.5) & (right > 0.5)
             holding = grasped & (self.episodes.above_steps > 0)
             self.grasp_hold_steps = torch.where(holding, self.grasp_hold_steps + 1, 0)
-            completion = completion & (self.grasp_hold_steps >= self.episodes.hold_steps)
+            completion = completion & (
+                self.grasp_hold_steps >= self.episodes.hold_steps
+            )
             self.extras["grasp_success"] = completion
-        reward = grasp_reward(distance, self.clearance, self.actions, completion, self.step_dt, grasped)
+        if hasattr(self, "controller"):
+            reward = grasp_reward(
+                distance,
+                self.clearance,
+                self.actions,
+                completion,
+                self.step_dt,
+                grasped,
+            )
+        else:
+            finger_pose_w = self.robot.data.body_link_pose_w.torch[
+                :, self.finger_body_ids
+            ]
+            pads_w = finger_pose_w[:, :, :3] + quat_apply(
+                finger_pose_w[:, :, 3:7],
+                self.pad_offset.expand(self.num_envs, 2, 3),
+            )
+            pad_center_w = pads_w.mean(dim=1)
+            object_pos_w = self.scene["object"].data.root_link_pose_w.torch[:, :3]
+            object_vel_w = self.scene["object"].data.root_link_vel_w.torch[:, :3]
+            self.anchor_xy = torch.where(
+                (self.episodes.elapsed_steps <= 1)[:, None],
+                object_pos_w[:, :2],
+                self.anchor_xy,
+            )
+            xy_drift = torch.linalg.vector_norm(
+                object_pos_w[:, :2] - self.anchor_xy, dim=-1
+            )
+            xy_speed = torch.linalg.vector_norm(object_vel_w[:, :2], dim=-1)
+            pad_dist = torch.linalg.vector_norm(pad_center_w - object_pos_w, dim=-1)
+            reward = grasp_reward(
+                distance,
+                self.clearance,
+                self.actions,
+                completion,
+                self.step_dt,
+                grasped,
+                pad_dist=pad_dist,
+                ee_pose_b=obs["ee_pose_b"],
+                gripper_width=obs["gripper_width"][:, 0],
+                left_contact=left,
+                right_contact=right,
+                xy_drift=xy_drift,
+                xy_speed=xy_speed,
+            )
         if self.step_recorder is not None:
-            self.step_recorder.capture_step(obs, distance, left, right, grasped, completion, reward)
+            self.step_recorder.capture_step(
+                obs, distance, left, right, grasped, completion, reward
+            )
         return reward
 
     @staticmethod
