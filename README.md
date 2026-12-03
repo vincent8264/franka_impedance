@@ -4,6 +4,43 @@ The [project proposal](docs/proposal.md) describes the goal and the three
 controller variants: Cartesian impedance, direct RL, and impedance with an RL
 residual.
 
+## Final Experimental Results
+
+### Unified Evaluation
+
+The three controllers were evaluated at 120 Hz with eight Newton substeps,
+a 12-second timeout, seed 123, and 32 episodes per tier across four parallel
+environments. The saved runs use identical mass and friction pairs within
+each tier. Cells show **contact-verified / geometric** success rates.
+
+| Controller | Nominal (32 episodes) | Hard (32 episodes) | Extreme (32 episodes) |
+| --- | ---: | ---: | ---: |
+| Classical Impedance, 35 N nominal | 100% / 100% | 100% / 100% | 100% / 100% |
+| Direct RL | 96.875% / 100% | 12.5% / 12.5% | 0% / 0% |
+| Residual RL, up to 70 N nominal | 100% / 100% | 100% / 100% | 100% / 100% |
+
+The Residual RL Hard and Extreme entries use sample-matched archived JSONs
+that reference a historical checkpoint path.
+
+### Gripper Force Ablation
+
+The Extreme ablation used the same control rate, substeps, timeout, and seed,
+with one episode in each of 16 parallel environments. All three runs used
+the same mass and friction pairs.
+
+| Controller | Contact-verified success | Geometric success | Mean episode steps |
+| --- | ---: | ---: | ---: |
+| Classical Impedance, 35 N nominal | 16/16 (100%) | 16/16 (100%) | 687.75 |
+| Classical Impedance, 70 N nominal | 16/16 (100%) | 16/16 (100%) | 685.875 |
+| Residual RL, up to 70 N nominal | 16/16 (100%) | 16/16 (100%) | 685.25 |
+
+Classical 35 N already reached the success ceiling on these samples. The
+test therefore provides no evidence of a success-rate gain from either the
+70 N setting or learned residual corrections. Finger joint-limit protection
+and actuator clipping can reduce the applied effort below the nominal setting.
+The older Classical Extreme archive reported 10/16 on the same 16 pairs, and
+its exact run configuration remains unresolved. [Settings, JSON files, and limitations](results/README.md)
+
 ## Setup (Windows)
 
 Use Isaac Lab commit `e78aa3e21c2d10c0e74b4b28ff537d84f6544fbb` with the
@@ -48,13 +85,19 @@ uv run --locked python "{project root}\scripts\train_direct_rl.py" --mode contac
 uv run --locked python "{project root}\scripts\train_direct_rl.py" --mode ppo --num-envs 4 --iterations 1 --contact-reward --viz none
 ```
 
-The policy reads the shared 46-element observation and supplies eight actions
-in `[-1, 1]` at 120 Hz. The arm actions scale to 10% of each effort limit
-before adding model gravity compensation. The shared effort interface clips
-the total command at the joint limits. Gravity compensation offsets the arm's
-weight without a position or velocity target. The gripper uses the driven
-finger's full effort range with positive effort opening and negative effort
-closing the fingers. These scales are initial settings for smoke testing.
+Direct RL uses direct joint-torque PPO with model gravity feedforward and
+joint-velocity damping. The policy reads the shared 46-element observation
+and supplies eight actions in `[-1, 1]` at 120 Hz. The environment scales the
+seven arm actions by a configurable fraction of each joint's effort limit,
+adds gravity feedforward, and subtracts velocity-proportional damping. The
+shared effort interface clips the resulting torque to the joint effort
+limits. The eighth action commands the driven finger, with nominal
+full-action efforts of +20 N to open and −35 N to close. Finger joint-limit
+protection can reduce the nominal effort before the actuator effort clamp.
+
+Evidence from the archived Direct RL evaluation supports gravity feedforward
+being enabled. The archived artifacts do not fully verify the gravity
+setting used in historical training. See the [archived results](results/README.md).
 
 The authored cube is 0.2 kg with friction 0.5; episode resets randomize both
 properties by default as described below. The rollout test shortens the episode
@@ -99,22 +142,24 @@ default mass and friction readback from Newton after a partial reset.
 
 ## Cartesian impedance baseline
 
-The fixed baseline uses the same Newton scene, task state, contact reward,
-effort limits, 120 Hz control rate, and success checks as Direct RL. The scene
-now uses eight physics substeps per control step. Earlier results linked below
-used one substep and need fresh evaluation for a matched comparison. The scene
-still produces the 46-element policy observation; the classical controller
-also uses the robot's model Jacobian to turn a Cartesian wrench into torques.
+The fixed baseline uses the same Newton scene, task state, effort limits,
+120 Hz control rate, and success checks as Direct RL. The scene uses eight
+physics substeps per control step and produces the 46-element policy
+observation. The classical controller also uses the robot's model Jacobian to
+turn a Cartesian wrench into torques.
 It settles the cube for 36 steps, then approaches, descends, closes, lifts, and
 holds on a timed trajectory planned once from the settled cube position. A
-Cartesian spring and damper produces arm torques through the hand Jacobian;
-model gravity compensation is added by the shared environment. The gripper
-requests a fixed +1.05 N opening effort before closure and -17.5 N closing
-effort thereafter. The shared finger-limit guard may reduce those efforts near
-the joint limits. The gains and timing come from the nominal scripted physics
-validation and are not adjusted in response to object mass or friction.
+Cartesian spring and damper produces arm torques through the hand Jacobian.
+The shared environment adds model gravity compensation. The standalone
+evaluator defaults to +20 N to open the gripper and −35 N to close it before
+finger joint-limit protection. The 35 N nominal maximum closing effort can
+be reduced near the finger joint limits. The effort sent to the actuator
+reflects both that protection and the final actuator effort clamp. The
+gains and timing come from the nominal scripted physics validation and
+are not adjusted in response to object mass or friction.
 
-From the pinned Isaac Lab checkout:
+From the pinned Isaac Lab checkout, use `--gripper-close-effort 70` to select
+the ablation setting.
 
 ```powershell
 uv run --locked python "{project root}\scripts\eval_cartesian_impedance.py" --episodes 16 --num-envs 4 --seed 42 --metrics "{project root}\logs\impedance\nominal.json" --viz none
