@@ -76,6 +76,7 @@ def evaluate(env, args):
         raise RuntimeError(f"Expected {args.episodes} completed episodes, got {total}.")
     metrics = {
         "controller": "cartesian_impedance",
+        "gripper_close_effort_n": env.cfg.gripper_close_effort_n,
         "seed": args.seed,
         "mass_range_kg": args.mass_range,
         "friction_range": args.friction_range,
@@ -110,6 +111,10 @@ def main():
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument("--episode-seconds", type=float, default=12.0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--gripper-close-effort", type=float, choices=(35.0, 70.0), default=35.0,
+        help="Nominal closing effort in N before finger-limit protection and actuator clipping.",
+    )
     add_property_args(parser)
     parser.add_argument("--metrics", type=Path)
     parser.add_argument("--diagnostics", type=Path, help="Write one episode of pre-reset per-step data to CSV.")
@@ -137,6 +142,7 @@ def main():
             scene=ContactGraspSceneCfg(num_envs=args.num_envs, env_spacing=2.0),
             seed=args.seed,
             episode_length_s=args.episode_seconds,
+            gripper_close_effort_n=args.gripper_close_effort,
             object_mass_range=mass_range,
             object_friction_range=friction_range,
         )

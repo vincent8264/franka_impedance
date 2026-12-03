@@ -58,6 +58,7 @@ class DirectGraspCfg(DirectRLEnvCfg):
     joint_damping: float = 0.0
     gravity_compensation: bool = True
     gripper_active_braking: bool = False
+    gripper_close_effort_n: float = 35.0
     object_mass_range: tuple[float, float] = DEFAULT_MASS_RANGE_KG
     object_friction_range: tuple[float, float] = DEFAULT_FRICTION_RANGE
 
@@ -129,7 +130,7 @@ class DirectGraspEnv(DirectRLEnv):
         if hasattr(self, "controller"):
             gripper_scale = torch.where(opening, 1.05, 17.5)
         else:
-            gripper_scale = torch.where(opening, 20.0, 35.0)
+            gripper_scale = torch.where(opening, 20.0, self.cfg.gripper_close_effort_n)
         command[:, 7] = gripper_action * gripper_scale * limit_scale
         if self.cfg.gripper_active_braking:
             command[:, 7] = self._brake_gripper(
