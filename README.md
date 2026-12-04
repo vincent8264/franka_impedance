@@ -22,6 +22,21 @@ each tier. Cells show **contact-verified / geometric** success rates.
 The Residual RL Hard and Extreme entries use sample-matched archived JSONs
 that reference a historical checkpoint path.
 
+### Direct RL Training Distribution Ablation
+
+Contact-verified successes pooled across three evaluation seeds, with 96
+episodes per policy and tier.
+
+| Policy | Nominal | Hard | Extreme |
+| --- | ---: | ---: | ---: |
+| Original | 93/96 | 11/96 | 0/96 |
+| Nominal Continued | 86/96 | 4/96 | 0/96 |
+| Challenge Continued | 90/96 | 44/96 | 14/96 |
+
+Challenge Continued improved on Original on Hard and Extreme at all three
+evaluation seeds. Each continuation used one training seed.
+[Per-seed results and archive](results/training_distribution_ablation/README.md)
+
 ### Gripper Force Ablation
 
 The Extreme ablation used the same control rate, substeps, timeout, and seed,
@@ -38,8 +53,14 @@ Classical 35 N already reached the success ceiling on these samples. The
 test therefore provides no evidence of a success-rate gain from either the
 70 N setting or learned residual corrections. Finger joint-limit protection
 and actuator clipping can reduce the applied effort below the nominal setting.
-The older Classical Extreme archive reported 10/16 on the same 16 pairs, and
-its exact run configuration remains unresolved. [Settings, JSON files, and limitations](results/README.md)
+
+### Historical Classical evaluations
+
+The archived seed-123 evaluations reported 13/16 on Hard and 10/16 on
+Extreme for both success measures. The Extreme ablation reused the same 16
+mass and friction pairs and reached 16/16 at 35 N. The code revision,
+nominal closing effort, and other runtime details behind the archived
+outcomes remain unresolved. [Historical results and provenance](results/README.md#historical-classical-results)
 
 ## Setup (Windows)
 
@@ -168,12 +189,11 @@ uv run --locked python "{project root}\scripts\eval_cartesian_impedance.py" --ep
 For one episode of step-level diagnostics, use `--episodes 1 --num-envs 1
 --diagnostics "{project root}\logs\impedance\nominal.csv"`. The evaluation
 prints the same success, return, and action-saturation metrics as the Direct RL
-evaluator. In a 16-episode seed-42 run, the fixed controller succeeded in all
-16 episodes under the default property ranges. A heavier, lower-friction range
-of 0.5-1.3 kg and 0.08-0.25 friction reduced contact-verified success to
-13/16. The [baseline results](results/README.md) include the metrics and
-sampled properties for these and two other distributions. The gripper
-joint-limit tolerance remains under investigation.
+evaluator. In the historical seed-42 evaluations, the fixed controller
+achieved 16/16 under the default property ranges and 13/16 contact-verified
+success under the heavier, lower-friction challenge range (0.5–1.3 kg,
+0.08–0.25 friction). The challenge JSON does not identify the code revision
+or record the substep count and nominal closing effort. [Historical challenge JSON](results/cartesian_impedance_challenge_seed42_16episodes.json)
 
 ## Impedance with residual RL
 
@@ -183,9 +203,7 @@ small arm and finger effort corrections while the shared environment keeps
 the same grasp reward, object-property sampling, and success checks. Training
 and evaluation entry points are `scripts/train_residual_rl.py` and
 `scripts/eval_residual_rl.py`. The [residual RL guide](docs/residual_rl.md)
-describes the action scales, commands, and integration checks. The default
-property range is the 0.5-1.3 kg, 0.08-0.25 friction challenge case where the
-fixed controller achieved 13/16 contact-verified successes.
+describes the trained policy's lift-phase gating, action scales, and results.
 
 ## Entry points
 
