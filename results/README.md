@@ -1,4 +1,4 @@
-﻿# ECE 276C Final Project — Integrated Results (`all-methods`)
+﻿# ECE 276C Final Project — Integrated Results
 
 The final evaluations compare Classical Cartesian Impedance, Direct RL, and
 Residual RL at 120 Hz with eight Newton physics substeps and seed 123. The
@@ -9,9 +9,10 @@ settings with the trained Residual RL policy.
 
 - `results/unified_evaluation/` contains the final Classical and Direct RL metrics for all three tiers and the final Residual RL Nominal metrics.
 - `results/gripper_force_ablation/` contains the three matched Extreme evaluations.
+- [`results/training_distribution_ablation/`](training_distribution_ablation/README.md) contains the Direct RL continuation evaluations, training logs and configurations, and checkpoint manifest.
 - `results/cartesian_impedance/` contains archived standalone Cartesian Impedance metrics and 750-step 4x4 grid GIFs. See the historical comparison below for the uncertainty around the archived configuration.
 - `results/direct_vertical_grasp/` contains direct joint-torque PPO with model gravity feedforward and joint-velocity damping, plus `final.pt`, `training.csv`, `diag_93pct.csv`, 3-tier JSON metrics, and 4x4 grid GIFs.
-- `results/residual_lift_gated/` contains lift-gated Residual PPO (17.5 N nominal baseline closing effort plus up to 52.5 N residual for a nominal maximum of 70 N), `final.pt`, `run_config.json`, evaluation JSON, and 750-step 4x4 grid GIFs.
+- `results/residual_lift_gated/` contains lift-gated Residual PPO (17.5 N nominal baseline closing effort plus up to 52.5 N residual for a nominal maximum of 70 N), `final.pt`, the [training configuration](residual_lift_gated/run_config.json), evaluation JSON, and 750-step 4x4 grid GIFs.
 
 The current Direct RL training and evaluation entry points enable gravity
 feedforward. The archived evaluation code and diagnostic torque trace
@@ -70,6 +71,25 @@ Direct RL finished Nominal episodes faster on average and missed contact
 verification on one. Its contact-verified success fell to 12.5% on Hard
 and 0% on Extreme. Classical Impedance and Residual RL both reached the
 success ceiling on all three tiers.
+
+## Direct RL Training Distribution Ablation
+
+Two continuations started from the same Original checkpoint and ran 100
+additional PPO updates each. Nominal Continued sampled 0.1–0.5 kg and friction
+0.20–0.80. Challenge Continued sampled 0.7–1.5 kg and friction 0.06–0.22.
+The table pools contact-verified successes over seeds 123, 456, and 789.
+All policies used the same sampled properties within each seed and tier.
+
+| Policy | Nominal | Hard | Extreme |
+| --- | ---: | ---: | ---: |
+| Original | 93/96 | 11/96 | 0/96 |
+| Nominal Continued | 86/96 | 4/96 | 0/96 |
+| Challenge Continued | 90/96 | 44/96 | 14/96 |
+
+Challenge Continued improved Hard and Extreme at every seed relative to
+Original. On the Nominal tier it tied Original at seeds 123 and 789 and
+recorded three fewer successes at seed 456.
+[Per-seed results, settings, and limitations](training_distribution_ablation/README.md)
 
 ## Gripper Force Ablation
 
@@ -131,17 +151,40 @@ difference. Repository history includes different standalone gripper
 mappings, but the archive does not identify which mapping produced the
 older outcomes. The exact cause of the success gap remains unresolved.
 
-## Evaluation Command Examples (Run from `IsaacLab/`)
+## Unified Evaluation Commands
 
-### 1. Cartesian Impedance (35 N nominal maximum closing effort)
+Run this PowerShell block from the pinned `IsaacLab/` checkout with
+`franka_impedance/` beside it. Each controller runs once per tier. The
+commands write fresh metrics under `logs/unified_evaluation/`. The Residual
+RL command uses the committed checkpoint for all tiers. The archived Hard
+and Extreme checkpoint identity caveat above applies.
+
 ```powershell
-uv run --locked python "..\franka_impedance\scripts\eval_cartesian_impedance.py" --episodes 16 --num-envs 16 --seed 123 --mass-range 0.8 1.6 --friction-range 0.05 0.18 --record-steps 750 --viz none
-```
-### 2. Direct RL (Joint-Torque PPO, `arm-effort-scale 0.5`)
-```powershell
-uv run --locked python "..\franka_impedance\scripts\eval_direct_rl.py" --checkpoint "..\franka_impedance\results\direct_vertical_grasp\final.pt" --episodes 16 --num-envs 16 --seed 123 --arm-effort-scale 0.5 --joint-damping 0.5 --mass-range 0.1 0.5 --friction-range 0.2 0.8 --viz none
-```
-### 3. Residual RL (lift-gated, 70 N nominal maximum closing effort)
-```powershell
-uv run --locked python "..\franka_impedance\scripts\eval_residual_rl.py" --checkpoint "..\franka_impedance\results\residual_lift_gated\final.pt" --episodes 16 --num-envs 16 --seed 123 --residual-arm-scale 0.015 --residual-finger-effort 52.5 --mass-range 0.8 1.6 --friction-range 0.05 0.18 --record-steps 750 --viz none
+$project = "..\franka_impedance"
+$metrics = "$project\logs\unified_evaluation"
+$commonArgs = @("--episodes", "32", "--num-envs", "4", "--seed", "123", "--episode-seconds", "12", "--viz", "none")
+$tiers = @(
+    @{ Name = "nominal"; Mass = @("0.1", "0.5"); Friction = @("0.20", "0.80") }
+    @{ Name = "hard";    Mass = @("0.5", "1.3"); Friction = @("0.08", "0.25") }
+    @{ Name = "extreme"; Mass = @("0.8", "1.6"); Friction = @("0.05", "0.18") }
+)
+
+foreach ($tier in $tiers) {
+    $tierArgs = @("--mass-range") + $tier.Mass + @("--friction-range") + $tier.Friction
+    $name = $tier.Name
+
+    uv run --locked python "$project\scripts\eval_cartesian_impedance.py" `
+        @commonArgs @tierArgs --gripper-close-effort 35 `
+        --metrics "$metrics\cartesian_impedance_${name}.json"
+
+    uv run --locked python "$project\scripts\eval_direct_rl.py" `
+        @commonArgs @tierArgs --checkpoint "$project\results\direct_vertical_grasp\final.pt" `
+        --arm-effort-scale 0.5 --joint-damping 0.5 `
+        --metrics "$metrics\direct_rl_${name}.json"
+
+    uv run --locked python "$project\scripts\eval_residual_rl.py" `
+        @commonArgs @tierArgs --checkpoint "$project\results\residual_lift_gated\final.pt" `
+        --residual-arm-scale 0.015 --residual-finger-effort 52.5 --residual-cost 0.002 `
+        --metrics "$metrics\residual_rl_${name}.json"
+}
 ```

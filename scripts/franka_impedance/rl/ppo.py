@@ -18,6 +18,7 @@ def make_runner(
     hidden_dims=(64, 64),
     num_learning_epochs=2,
     num_mini_batches=2,
+    runner_type=None,
 ):
     import torch
     from isaaclab_rl.rsl_rl import (
@@ -86,7 +87,7 @@ def make_runner(
     )
     cfg = handle_deprecated_rsl_rl_cfg(cfg, version("rsl-rl-lib"))
     wrapper = RslRlVecEnvWrapper if step_trace is None else TracedWrapper
-    return OnPolicyRunner(
+    return (runner_type or OnPolicyRunner)(
         wrapper(env, clip_actions=1.0), cfg.to_dict(), log_dir, device=env.device
     )
 

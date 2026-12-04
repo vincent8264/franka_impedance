@@ -4,6 +4,8 @@ import argparse
 import csv
 import json
 from datetime import datetime
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 
 from franka_impedance.cfg.physics import PHYSICS_SUBSTEPS
@@ -15,42 +17,64 @@ from isaaclab_newton.physics import NewtonCfg
 def train(env, args):
     import torch
     from franka_impedance.rl.ppo import make_runner
+    from rsl_rl.runners import OnPolicyRunner
 
     log_dir = (
-        Path(__file__).resolve().parents[1]
+        args.output_dir
+        or Path(__file__).resolve().parents[1]
         / "logs"
         / "direct_grasp"
         / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    )
+    ).resolve()
     log_dir.mkdir(parents=True)
-    (log_dir / "run_config.json").write_text(
-        json.dumps(
-            {
-                "seed": args.seed,
-                "num_envs": args.num_envs,
-                "iterations": args.iterations,
-                "mass_range_kg": args.mass_range,
-                "friction_range": args.friction_range,
-                "physics_substeps": env.cfg.sim.physics.num_substeps,
-                "contact_reward": args.contact_reward,
-                "arm_effort_scale": env.cfg.arm_effort_scale,
-                "joint_damping": env.cfg.joint_damping,
-                "num_steps_per_env": 128,
-                "gamma": 0.9995,
-                "hidden_dims": [256, 128, 64],
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
     print(f"PPO output: {log_dir}")
     trace = []
+    completed = 0
+    logged_updates = 0
+
+    class DirectRunner(OnPolicyRunner):
+        def save(self, path, infos=None):
+            nonlocal logged_updates
+            target = Path(path)
+            if target.name.startswith("model_"):
+                updates = self.current_learning_iteration + 1 - completed
+                if updates == logged_updates or (
+                    updates % args.save_interval and updates != args.iterations
+                ):
+                    return
+                batch_size = self.cfg["num_steps_per_env"]
+                curve = torch.stack(trace).reshape(-1, batch_size, 3).mean(dim=1)
+                if len(curve) != updates or not torch.isfinite(curve).all():
+                    raise RuntimeError("Invalid PPO rollout metrics.")
+                temporary_csv = log_dir / "training.csv.tmp"
+                with temporary_csv.open("w", newline="", encoding="utf-8") as output:
+                    writer = csv.writer(output)
+                    writer.writerow(
+                        (
+                            "iteration",
+                            "environment_steps",
+                            "mean_step_reward",
+                            "arm_action_saturation_fraction",
+                            "gripper_action_saturation_fraction",
+                        )
+                    )
+                    writer.writerows(
+                        (i, (i - completed) * batch_size * env.num_envs, *metrics)
+                        for i, metrics in enumerate(curve.tolist(), completed + 1)
+                    )
+                temporary_csv.replace(log_dir / "training.csv")
+            # Publish a checkpoint only after serialization completes.
+            temporary = target.with_suffix(".pt.tmp")
+            super().save(str(temporary), infos)
+            temporary.replace(target)
+            if target.name.startswith("model_"):
+                logged_updates = updates
+
     runner = make_runner(
         env,
         args.seed,
         args.iterations,
-        args.save_interval,
+        1,  # Let DirectRunner select checkpoints by updates within this invocation.
         str(log_dir),
         trace,
         num_steps_per_env=128,
@@ -59,21 +83,69 @@ def train(env, args):
         hidden_dims=(256, 128, 64),
         num_learning_epochs=5,
         num_mini_batches=4,
+        runner_type=DirectRunner,
     )
-    completed = 0
+    resume_sha256 = None
     if args.resume:
-        runner.load(str(args.resume), map_location=env.device)
+        source = args.resume.read_bytes()
+        resume_sha256 = sha256(source).hexdigest()
+        runner.load(BytesIO(source), map_location=env.device)
         completed = runner.current_learning_iteration + 1
         print(
             f"Resuming after {completed} completed updates from {args.resume}",
             flush=True,
         )
+    (log_dir / "run_config.json").write_text(
+        json.dumps(
+            {
+                "seed": env.cfg.seed,
+                "num_envs": env.num_envs,
+                "device": str(env.device),
+                "iterations": args.iterations,
+                "additional_iterations": args.iterations if args.resume else None,
+                "completed_updates_at_start": completed,
+                "save_interval": args.save_interval,
+                "resume_checkpoint": str(args.resume) if args.resume else None,
+                "resume_checkpoint_sha256": resume_sha256,
+                "mass_range_kg": env.cfg.object_mass_range,
+                "friction_range": env.cfg.object_friction_range,
+                "physics_dt": env.cfg.sim.dt,
+                "physics_substeps": env.cfg.sim.physics.num_substeps,
+                "decimation": env.cfg.decimation,
+                "episode_length_s": env.cfg.episode_length_s,
+                "contact_reward": args.contact_reward,
+                "arm_effort_scale": env.cfg.arm_effort_scale,
+                "joint_damping": env.cfg.joint_damping,
+                "gravity_compensation": env.cfg.gravity_compensation,
+                "gripper_active_braking": env.cfg.gripper_active_braking,
+                "gripper_close_effort_n": env.cfg.gripper_close_effort_n,
+                "num_steps_per_env": runner.cfg["num_steps_per_env"],
+                "gamma": runner.cfg["algorithm"]["gamma"],
+                "hidden_dims": runner.cfg["actor"]["hidden_dims"],
+                "ppo_algorithm": runner.cfg["algorithm"],
+                "actor": runner.cfg["actor"],
+                "critic": runner.cfg["critic"],
+                "optimizer_learning_rates": [
+                    group["lr"] for group in runner.alg.optimizer.param_groups
+                ],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    # A saved index denotes the last update that ran, even before the first update.
+    runner.current_learning_iteration = completed - 1
     runner.save(str(log_dir / "initial.pt"))
-    # Saved indices denote the update that already ran.
     runner.current_learning_iteration = completed
     parameters = list(runner.alg.get_policy().parameters())
     before = [parameter.detach().clone() for parameter in parameters]
     runner.learn(num_learning_iterations=args.iterations)
+    if (runner.current_learning_iteration + 1, logged_updates) != (
+        completed + args.iterations,
+        args.iterations,
+    ):
+        raise RuntimeError("PPO did not complete and log the requested updates.")
     assert all(torch.isfinite(parameter).all() for parameter in parameters)
     assert all(
         torch.isfinite(parameter).all() for parameter in runner.alg.critic.parameters()
@@ -83,25 +155,6 @@ def train(env, args):
     )
     checkpoint = log_dir / "final.pt"
     runner.save(str(checkpoint))
-    batch_size = runner.cfg["num_steps_per_env"]
-    curve = torch.stack(trace).reshape(-1, batch_size, 3).mean(dim=1)
-    if not torch.isfinite(curve).all():
-        raise RuntimeError("Nonfinite PPO rollout metrics.")
-    with (log_dir / "training.csv").open("w", newline="") as output:
-        writer = csv.writer(output)
-        writer.writerow(
-            (
-                "iteration",
-                "environment_steps",
-                "mean_step_reward",
-                "arm_action_saturation_fraction",
-                "gripper_action_saturation_fraction",
-            )
-        )
-        writer.writerows(
-            (i, (i - completed) * batch_size * env.num_envs, *metrics)
-            for i, metrics in enumerate(curve.tolist(), completed + 1)
-        )
     assert checkpoint.stat().st_size > 0
     print(f"PPO checkpoint: {checkpoint}")
 
@@ -119,8 +172,9 @@ def main():
         "--mode", choices=("rollout", "contact", "properties", "ppo"), default="rollout"
     )
     parser.add_argument("--num-envs", type=int, default=4)
-    parser.add_argument("--iterations", type=int, default=1)
+    parser.add_argument("--iterations", type=int, default=1, help="PPO updates to run now.")
     parser.add_argument("--save-interval", type=int, default=1)
+    parser.add_argument("--output-dir", type=Path, help="New directory for PPO outputs.")
     parser.add_argument(
         "--resume", type=Path, help="Resume PPO from a completed update checkpoint."
     )
@@ -136,6 +190,10 @@ def main():
         parser.error("Use positive iterations and a positive checkpoint interval.")
     if args.resume and (args.mode != "ppo" or not args.resume.is_file()):
         parser.error("--resume requires PPO mode and an existing checkpoint.")
+    if args.resume:
+        args.resume = args.resume.resolve()
+    if args.output_dir and (args.mode != "ppo" or args.output_dir.exists()):
+        parser.error("--output-dir requires PPO mode and a directory that does not exist.")
     if args.num_envs < (2 if args.mode == "rollout" else 1):
         parser.error(
             "Use at least two environments for rollout or one for other modes."
