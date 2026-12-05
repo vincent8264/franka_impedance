@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from franka_impedance.cfg.benchmark_training import select_training
 from franka_impedance.cfg.physics import PHYSICS_SUBSTEPS
 from isaaclab.app import add_launcher_args, launch_simulation
 from isaaclab.sim import SimulationCfg
@@ -32,6 +33,7 @@ def train(env, args):
                 "mass_range_kg": args.mass_range,
                 "friction_range": args.friction_range,
                 "physics_substeps": env.cfg.sim.physics.num_substeps,
+                "controlled_benchmark": env.cfg.controlled_benchmark,
                 "residual_arm_scale": env.cfg.residual_arm_scale,
                 "residual_finger_effort_n": env.cfg.residual_finger_effort_n,
                 "residual_cost": env.cfg.residual_cost,
@@ -121,14 +123,29 @@ def main():
     parser.add_argument("--save-interval", type=int, default=1)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--controlled-benchmark", action="store_true", help="Use the matched training preset and shared actuation limits.")
     parser.add_argument("--residual-arm-scale", type=float, default=0.02)
     parser.add_argument("--residual-finger-effort", type=float, default=2.0)
     parser.add_argument("--residual-cost", type=float, default=0.002)
     add_property_args(parser, mass_default=(0.5, 1.3), friction_default=(0.08, 0.25))
     add_launcher_args(parser)
     args = parser.parse_args()
-    mass_range, friction_range = parse_property_ranges(parser, args)
-    if args.num_envs < 1 or args.iterations < 1 or args.save_interval < 1:
+    benchmark = select_training(parser, args, "residual_rl")
+    if benchmark:
+        args.num_envs = benchmark.settings["num_envs"]
+        env_kwargs = benchmark.environment_kwargs()
+    else:
+        mass_range, friction_range = parse_property_ranges(parser, args)
+        env_kwargs = dict(
+            controlled_benchmark=args.controlled_benchmark,
+            seed=args.seed,
+            object_mass_range=mass_range,
+            object_friction_range=friction_range,
+            residual_arm_scale=args.residual_arm_scale,
+            residual_finger_effort_n=args.residual_finger_effort,
+            residual_cost=args.residual_cost,
+        )
+    if not benchmark and (args.num_envs < 1 or args.iterations < 1 or args.save_interval < 1):
         parser.error(
             "Environment count, iterations, and save interval must be positive."
         )
@@ -136,9 +153,11 @@ def main():
         parser.error(f"Checkpoint does not exist: {args.resume}")
 
     sim = SimulationCfg(
-        dt=1.0 / 120.0,
+        dt=1.0 / (benchmark.physics["control_rate_hz"] if benchmark else 120.0),
         device=args.device,
-        physics=NewtonCfg(num_substeps=PHYSICS_SUBSTEPS),
+        physics=NewtonCfg(
+            num_substeps=benchmark.physics["substeps_per_control_step"] if benchmark else PHYSICS_SUBSTEPS
+        ),
     )
     with launch_simulation(sim, args) as physics:
         if not isinstance(physics, NewtonCfg):
@@ -153,16 +172,16 @@ def main():
         cfg = ResidualGraspCfg(
             sim=sim,
             scene=ContactGraspSceneCfg(num_envs=args.num_envs, env_spacing=2.0),
-            seed=args.seed,
-            object_mass_range=mass_range,
-            object_friction_range=friction_range,
-            residual_arm_scale=args.residual_arm_scale,
-            residual_finger_effort_n=args.residual_finger_effort,
-            residual_cost=args.residual_cost,
+            **env_kwargs,
         )
         env = ResidualGraspEnv(cfg)
         try:
-            train(env, args)
+            if benchmark:
+                from franka_impedance.rl.benchmark import train_benchmark
+
+                train_benchmark(env, benchmark)
+            else:
+                train(env, args)
         finally:
             env.close()
 

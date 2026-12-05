@@ -86,6 +86,7 @@ def evaluate(env, args):
         raise RuntimeError(f"Expected {args.episodes} completed episodes, got {total}.")
     metrics = {
         "controller": "cartesian_impedance_residual",
+        "controlled_benchmark": env.cfg.controlled_benchmark,
         "checkpoint": str(args.checkpoint) if args.checkpoint else None,
         "seed": args.seed,
         "mass_range_kg": args.mass_range,
@@ -126,6 +127,7 @@ def main():
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument("--episode-seconds", type=float, default=12.0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--controlled-benchmark", action="store_true", help="Use the shared benchmark actuation limits.")
     parser.add_argument("--residual-arm-scale", type=float, default=0.02)
     parser.add_argument("--residual-finger-effort", type=float, default=2.0)
     parser.add_argument("--residual-cost", type=float, default=0.002)
@@ -156,6 +158,7 @@ def main():
 
         cfg = ResidualGraspCfg(
             sim=sim,
+            controlled_benchmark=args.controlled_benchmark,
             scene=ContactGraspSceneCfg(num_envs=args.num_envs, env_spacing=2.0),
             seed=args.seed,
             episode_length_s=args.episode_seconds,
