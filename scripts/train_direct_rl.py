@@ -8,6 +8,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
+from franka_impedance.cfg.benchmark_training import select_training
 from franka_impedance.cfg.physics import PHYSICS_SUBSTEPS
 from isaaclab.app import add_launcher_args, launch_simulation
 from isaaclab.sim import SimulationCfg
@@ -114,6 +115,7 @@ def train(env, args):
                 "decimation": env.cfg.decimation,
                 "episode_length_s": env.cfg.episode_length_s,
                 "contact_reward": args.contact_reward,
+                "controlled_benchmark": env.cfg.controlled_benchmark,
                 "arm_effort_scale": env.cfg.arm_effort_scale,
                 "joint_damping": env.cfg.joint_damping,
                 "gravity_compensation": env.cfg.gravity_compensation,
@@ -181,12 +183,31 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--contact-reward", action="store_true")
     parser.add_argument("--arm-effort-scale", type=float, default=0.25)
+    parser.add_argument("--controlled-benchmark", action="store_true", help="Use the matched training preset in PPO mode and shared actuation in all modes.")
+    parser.add_argument(
+        "--benchmark-budget-multiplier", type=int, choices=(1, 2, 4),
+        help="Cumulative Direct RL budget. Use --resume from the preceding benchmark budget for 2 or 4.",
+    )
     parser.add_argument("--joint-damping", type=float, default=1.5)
     add_property_args(parser)
     add_launcher_args(parser)
     args = parser.parse_args()
-    mass_range, friction_range = parse_property_ranges(parser, args)
-    if args.iterations < 1 or args.save_interval < 1:
+    benchmark = select_training(parser, args, "direct_rl")
+    if benchmark:
+        args.num_envs = benchmark.settings["num_envs"]
+        env_kwargs = benchmark.environment_kwargs()
+    else:
+        mass_range, friction_range = parse_property_ranges(parser, args)
+        env_kwargs = dict(
+            controlled_benchmark=args.controlled_benchmark,
+            seed=args.seed,
+            episode_length_s={"rollout": 1.0, "ppo": 4.0}.get(args.mode, 12.0),
+            arm_effort_scale=args.arm_effort_scale,
+            joint_damping=args.joint_damping,
+            object_mass_range=mass_range,
+            object_friction_range=friction_range,
+        )
+    if not benchmark and (args.iterations < 1 or args.save_interval < 1):
         parser.error("Use positive iterations and a positive checkpoint interval.")
     if args.resume and (args.mode != "ppo" or not args.resume.is_file()):
         parser.error("--resume requires PPO mode and an existing checkpoint.")
@@ -200,15 +221,17 @@ def main():
         )
     if (
         args.mode == "properties"
-        and mass_range == (NOMINAL_MASS_KG,) * 2
-        and friction_range == (NOMINAL_FRICTION,) * 2
+        and env_kwargs["object_mass_range"] == (NOMINAL_MASS_KG,) * 2
+        and env_kwargs["object_friction_range"] == (NOMINAL_FRICTION,) * 2
     ):
         parser.error("Properties mode requires a nonnominal mass or friction range.")
 
     sim = SimulationCfg(
-        dt=1.0 / 120.0,
+        dt=1.0 / (benchmark.physics["control_rate_hz"] if benchmark else 120.0),
         device=args.device,
-        physics=NewtonCfg(num_substeps=PHYSICS_SUBSTEPS),
+        physics=NewtonCfg(
+            num_substeps=benchmark.physics["substeps_per_control_step"] if benchmark else PHYSICS_SUBSTEPS
+        ),
     )
     with launch_simulation(sim, args) as physics:
         if not isinstance(physics, NewtonCfg):
@@ -225,25 +248,22 @@ def main():
             from franka_impedance.testing.smoke_direct_rl import ContactProbeSceneCfg
 
             scene_type = ContactProbeSceneCfg
-        elif args.contact_reward:
+        elif benchmark or args.contact_reward:
             scene_type = ContactGraspSceneCfg
         else:
             scene_type = GraspSceneCfg
         cfg = DirectGraspCfg(
             sim=sim,
             scene=scene_type(num_envs=args.num_envs, env_spacing=2.0),
-            seed=args.seed,
-            episode_length_s=1.0
-            if args.mode == "rollout"
-            else (4.0 if args.mode == "ppo" else 12.0),
-            arm_effort_scale=args.arm_effort_scale,
-            joint_damping=args.joint_damping,
-            object_mass_range=mass_range,
-            object_friction_range=friction_range,
+            **env_kwargs,
         )
         env = DirectGraspEnv(cfg)
         try:
-            if args.mode == "ppo":
+            if benchmark:
+                from franka_impedance.rl.benchmark import train_benchmark
+
+                train_benchmark(env, benchmark)
+            elif args.mode == "ppo":
                 train(env, args)
             else:
                 from franka_impedance.testing.smoke_direct_rl import (

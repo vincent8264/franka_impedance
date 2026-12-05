@@ -88,6 +88,7 @@ def evaluate(env, args):
         raise RuntimeError(f"Expected {args.episodes} completed episodes, got {total}.")
     metrics = {
         "checkpoint": str(args.checkpoint) if args.checkpoint else None,
+        "controlled_benchmark": env.cfg.controlled_benchmark,
         "seed": args.seed,
         "mass_range_kg": args.mass_range,
         "friction_range": args.friction_range,
@@ -143,6 +144,7 @@ def main():
     parser.add_argument("--episode-seconds", type=float, default=12.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--arm-effort-scale", type=float, default=0.25)
+    parser.add_argument("--controlled-benchmark", action="store_true", help="Use the shared benchmark actuation limits.")
     parser.add_argument("--joint-damping", type=float, default=1.5)
     add_property_args(parser)
     parser.add_argument("--gif", type=Path)
@@ -198,6 +200,7 @@ def main():
 
         cfg = DirectGraspCfg(
             sim=sim,
+            controlled_benchmark=args.controlled_benchmark,
             scene=ContactGraspSceneCfg(num_envs=args.num_envs, env_spacing=2.0),
             seed=args.seed,
             episode_length_s=args.episode_seconds,

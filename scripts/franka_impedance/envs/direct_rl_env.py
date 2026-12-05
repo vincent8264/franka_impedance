@@ -11,10 +11,13 @@ from isaaclab_newton.sensors.contact_sensor import ContactSensorCfg
 from franka_impedance.cfg.grasp_scene_cfg import GraspSceneCfg
 from franka_impedance.cfg.physics import PHYSICS_SUBSTEPS
 from franka_impedance.controllers.effort_control import (
+    BENCHMARK_ARM_EFFORT_FRACTION,
+    BENCHMARK_CLOSING_EFFORT_N,
+    BENCHMARK_OPENING_EFFORT_N,
     EFFORT_JOINT_NAMES,
     FrankaEffortControl,
 )
-from franka_impedance.envs.grasp_rewards import grasp_reward
+from franka_impedance.envs.grasp_rewards import VERTICAL_GRASP_PROFILE, grasp_reward
 from franka_impedance.envs.grasp_task import (
     OBSERVATION_DIM,
     GraspEpisodes,
@@ -59,6 +62,8 @@ class DirectGraspCfg(DirectRLEnvCfg):
     gravity_compensation: bool = True
     gripper_active_braking: bool = False
     gripper_close_effort_n: float = 35.0
+    controlled_benchmark: bool = False
+    training_reward_profile: str | None = None
     object_mass_range: tuple[float, float] = DEFAULT_MASS_RANGE_KG
     object_friction_range: tuple[float, float] = DEFAULT_FRICTION_RANGE
 
@@ -66,7 +71,25 @@ class DirectGraspCfg(DirectRLEnvCfg):
 class DirectGraspEnv(DirectRLEnv):
     """Isaac Lab advances physics and selects which environments to reset."""
 
+    legacy_gripper_effort_n: tuple[float, float] | None = None
+
     def __init__(self, cfg: DirectGraspCfg):
+        if cfg.training_reward_profile is not None and (
+            cfg.training_reward_profile != VERTICAL_GRASP_PROFILE
+            or not cfg.controlled_benchmark
+            or not isinstance(cfg.scene, ContactGraspSceneCfg)
+        ):
+            raise ValueError(
+                "The matched reward requires benchmark actuation and cube contact sensors."
+            )
+        if cfg.controlled_benchmark:
+            cfg = cfg.replace(
+                arm_effort_scale=BENCHMARK_ARM_EFFORT_FRACTION,
+                gravity_compensation=True,
+                joint_damping=0.0,
+                gripper_active_braking=False,
+                gripper_close_effort_n=BENCHMARK_CLOSING_EFFORT_N,
+            )
         if cfg.decimation != 1:
             raise ValueError(
                 "The shared lift tracker requires one physics step per action."
@@ -75,12 +98,23 @@ class DirectGraspEnv(DirectRLEnv):
             raise ValueError("Arm effort scale must be in (0, 1].")
         super().__init__(cfg)
         self.robot = self.scene["robot"]
-        self.control = FrankaEffortControl(self.robot)
+        self.control = FrankaEffortControl(
+            self.robot, controlled_benchmark=cfg.controlled_benchmark
+        )
+        if cfg.controlled_benchmark:
+            self.gripper_opening_n = BENCHMARK_OPENING_EFFORT_N
+            self.gripper_closing_n = BENCHMARK_CLOSING_EFFORT_N
+        elif self.legacy_gripper_effort_n is not None:
+            self.gripper_opening_n, self.gripper_closing_n = self.legacy_gripper_effort_n
+        else:
+            self.gripper_opening_n = 20.0
+            self.gripper_closing_n = cfg.gripper_close_effort_n
         self.observations = GraspObservations(self.scene)
         self.finger_joint_ids = self.observations.joint_ids[7:9]
         self.finger_body_ids = self.robot.find_bodies(
             ["panda_leftfinger", "panda_rightfinger"], preserve_order=True
         )[0]
+        self.actions = torch.zeros_like(self.control.limits)
         self.pad_offset = self.actions.new_tensor([0.0, 0.00758, 0.04525])
         self.anchor_xy = torch.zeros((self.num_envs, 2), device=self.device)
         self.episodes = GraspEpisodes(
@@ -91,7 +125,6 @@ class DirectGraspEnv(DirectRLEnv):
             mass_range=cfg.object_mass_range,
             friction_range=cfg.object_friction_range,
         )
-        self.actions = torch.zeros_like(self.control.limits)
         self.grasp_hold_steps = torch.zeros_like(self.episodes.above_steps)
         self.step_recorder = None
         self.cube_sensors = (
@@ -127,10 +160,9 @@ class DirectGraspEnv(DirectRLEnv):
         # earlier if either finger is already moving toward the commanded limit.
         projected_travel = remaining_travel - 2.0 * self.physics_dt * toward_limit
         limit_scale = (projected_travel.amin(dim=1) / 0.002).clamp(0.0, 1.0)
-        if hasattr(self, "controller"):
-            gripper_scale = torch.where(opening, 1.05, 17.5)
-        else:
-            gripper_scale = torch.where(opening, 20.0, self.cfg.gripper_close_effort_n)
+        gripper_scale = torch.where(opening, self.gripper_opening_n, self.gripper_closing_n)
+        if self.cfg.controlled_benchmark:
+            gripper_action = gripper_action.clamp(-1.0, 1.0)
         command[:, 7] = gripper_action * gripper_scale * limit_scale
         if self.cfg.gripper_active_braking:
             command[:, 7] = self._brake_gripper(
@@ -148,6 +180,7 @@ class DirectGraspEnv(DirectRLEnv):
                 * damping_weights
                 * self.robot.data.joint_vel.torch[:, self.control.arm_joint_ids]
             )
+        # The benchmark envelope bounds the total command, including feedforward.
         applied = self.control.apply(command)
         if self.step_recorder is not None:
             self.step_recorder.capture_effort(command, applied)
@@ -193,7 +226,7 @@ class DirectGraspEnv(DirectRLEnv):
                 self.grasp_hold_steps >= self.episodes.hold_steps
             )
             self.extras["grasp_success"] = completion
-        if hasattr(self, "controller"):
+        if hasattr(self, "controller") and self.cfg.training_reward_profile is None:
             reward = grasp_reward(
                 distance,
                 self.clearance,
@@ -226,7 +259,9 @@ class DirectGraspEnv(DirectRLEnv):
             reward = grasp_reward(
                 distance,
                 self.clearance,
-                self.actions,
+                self.actions.clamp(-1.0, 1.0)
+                if self.cfg.training_reward_profile == VERTICAL_GRASP_PROFILE
+                else self.actions,
                 completion,
                 self.step_dt,
                 grasped,
@@ -238,6 +273,11 @@ class DirectGraspEnv(DirectRLEnv):
                 xy_drift=xy_drift,
                 xy_speed=xy_speed,
             )
+        if self.cfg.training_reward_profile == VERTICAL_GRASP_PROFILE:
+            self.extras["log"] = {
+                **self.extras.get("log", {}),
+                "Benchmark/task_reward_mean": reward.mean(),
+            }
         if self.step_recorder is not None:
             self.step_recorder.capture_step(
                 obs, distance, left, right, grasped, completion, reward
