@@ -122,6 +122,7 @@ def main():
     parser.add_argument("--iterations", type=int, default=1)
     parser.add_argument("--save-interval", type=int, default=1)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument('--benchmark-max-updates', type=int, help='Stop after this many additional updates, preserving the protocol and resumable progress.')
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--controlled-benchmark", action="store_true", help="Use the matched training preset and shared actuation limits.")
     parser.add_argument("--residual-arm-scale", type=float, default=0.02)
@@ -131,6 +132,8 @@ def main():
     add_launcher_args(parser)
     args = parser.parse_args()
     benchmark = select_training(parser, args, "residual_rl")
+    if args.benchmark_max_updates is not None and (not benchmark or args.benchmark_max_updates < 1):
+        parser.error('--benchmark-max-updates requires benchmark mode and a positive count.')
     if benchmark:
         args.num_envs = benchmark.settings["num_envs"]
         env_kwargs = benchmark.environment_kwargs()
@@ -179,7 +182,7 @@ def main():
             if benchmark:
                 from franka_impedance.rl.benchmark import train_benchmark
 
-                train_benchmark(env, benchmark)
+                train_benchmark(env, benchmark, max_updates=args.benchmark_max_updates)
             else:
                 train(env, args)
         finally:

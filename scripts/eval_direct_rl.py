@@ -18,7 +18,7 @@ def evaluate(env, args):
     from tensordict import TensorDict
 
     actor = (
-        load_actor(env, args.checkpoint, args.seed, hidden_dims=(256, 128, 64))
+        load_actor(env, args.checkpoint, args.seed)
         if args.checkpoint
         else None
     )

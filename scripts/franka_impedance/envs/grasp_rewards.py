@@ -4,30 +4,10 @@ import torch
 from isaaclab.utils.math import quat_apply
 
 
-VERTICAL_GRASP_PROFILE = "vertical_grasp"
-VERTICAL_GRASP_COEFFICIENTS = {
-    "reach_weight": 0.45,
-    "reach_far_mix": 0.5,
-    "reach_far_decay_m": 0.20,
-    "reach_near_decay_m": 0.04,
-    "reach_alignment_floor": 0.20,
-    "close_zone_width_m": 0.030,
-    "max_gripper_width_m": 0.08,
-    "open_weight": 0.10,
-    "close_weight": 0.60,
-    "lift_weight": 5.00,
-    "lift_height_scale_m": 0.16,
-    "lift_bonus": 1.50,
-    "lift_bonus_height_m": 0.105,
-    "bilateral_grasp_weight": 0.80,
-    "per_finger_contact_weight": 0.20,
-    "per_finger_shaping_threshold_n": 0.20,
-    "action_cost": 0.0005,
-    "completion_bonus": 150.0,
-    "vertical_factor_floor": 0.10,
-    "xy_drift_scale_m": 0.025,
-    "xy_speed_scale_m_s": 0.08,
-}
+from franka_impedance.cfg.grasp_reward import (
+    VERTICAL_GRASP_PROFILE as VERTICAL_GRASP_PROFILE,
+    VERTICAL_GRASP_COEFFICIENTS,
+)
 
 
 def _vertical_factor(xy_drift, ee_pose_b, xy_speed=None):
@@ -38,7 +18,11 @@ def _vertical_factor(xy_drift, ee_pose_b, xy_speed=None):
     align_down = (-ee_z[:, 2]).clamp(0.0, 1.0)
     c = VERTICAL_GRASP_COEFFICIENTS
     pos_tight = torch.exp(-((xy_drift / c["xy_drift_scale_m"]) ** 2))
-    vel_tight = 1.0 if xy_speed is None else torch.exp(-((xy_speed / c["xy_speed_scale_m_s"]) ** 2))
+    vel_tight = (
+        1.0
+        if xy_speed is None
+        else torch.exp(-((xy_speed / c["xy_speed_scale_m_s"]) ** 2))
+    )
     vertical_score = pos_tight * vel_tight * (align_down**2)
     floor = c["vertical_factor_floor"]
     return floor + (1.0 - floor) * vertical_score
@@ -67,13 +51,13 @@ def grasp_reward_terms(
             1.0 - far_mix
         ) * torch.exp(-pad_dist / c["reach_near_decay_m"])
         floor = c["reach_alignment_floor"]
-        reach = c["reach_weight"] * dist_score * (
-            floor + (1.0 - floor) * align_down
-        )
+        reach = c["reach_weight"] * dist_score * (floor + (1.0 - floor) * align_down)
         if grasped is not None:
             reach = torch.where(grasped, c["reach_weight"], reach)
         close_cmd = (-actions[:, 7]).clamp(0.0, 1.0)
-        close_zone = torch.exp(-((pad_dist / c["close_zone_width_m"]) ** 2)) * (align_down**2)
+        close_zone = torch.exp(-((pad_dist / c["close_zone_width_m"]) ** 2)) * (
+            align_down**2
+        )
         if gripper_width is not None:
             open_frac = (gripper_width / c["max_gripper_width_m"]).clamp(0.0, 1.0)
             gripper_shaping = (
@@ -99,7 +83,8 @@ def grasp_reward_terms(
             if left_contact is not None and right_contact is not None:
                 threshold = c["per_finger_shaping_threshold_n"]
                 raw_contact = raw_contact + c["per_finger_contact_weight"] * (
-                    (left_contact > threshold).float() + (right_contact > threshold).float()
+                    (left_contact > threshold).float()
+                    + (right_contact > threshold).float()
                 )
             contact = raw_contact * close_cmd
         action_cost = c["action_cost"] * actions.square().mean(dim=-1)

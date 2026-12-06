@@ -51,7 +51,9 @@ def make_runner(
             )
             return result
 
-    model = dict(hidden_dims=list(hidden_dims), activation="elu", obs_normalization=True)
+    model = dict(
+        hidden_dims=list(hidden_dims), activation="elu", obs_normalization=True
+    )
     distribution = dict(init_std=init_std)
     algorithm = dict(
         value_loss_coef=1.0,
@@ -94,11 +96,30 @@ def make_runner(
     )
 
 
-def load_actor(env, checkpoint, seed, *, hidden_dims=(64, 64)):
+def actor_hidden_dims(saved):
+    """Recover legacy and benchmark MLP widths from the actual saved tensors."""
+    weights = [
+        (int(key.split(".")[1]), value)
+        for key, value in saved["actor_state_dict"].items()
+        if key.startswith("mlp.") and key.endswith(".weight") and value.ndim == 2
+    ]
+    weights.sort(key=lambda item: item[0])
+    if len(weights) < 2:
+        raise ValueError("Checkpoint does not contain a supported MLP actor.")
+    return tuple(value.shape[0] for _, value in weights[:-1])
+
+
+def load_actor(env, checkpoint, seed, *, hidden_dims=None):
     import torch
 
-    runner = make_runner(env, seed, hidden_dims=hidden_dims)
     saved = torch.load(checkpoint, weights_only=True, map_location=env.device)
+    inferred = actor_hidden_dims(saved)
+    if hidden_dims is not None and tuple(hidden_dims) != inferred:
+        raise ValueError(
+            f"Actor widths {inferred} disagree with requested {hidden_dims}."
+        )
+    policy_config = (saved.get("infos") or {}).get("ppo")
+    runner = make_runner(env, seed, hidden_dims=inferred, benchmark_ppo=policy_config)
     actor = runner.get_inference_policy(env.device)
     actor.load_state_dict(saved["actor_state_dict"])
     actor.eval()

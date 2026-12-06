@@ -4,6 +4,13 @@ The [project proposal](docs/proposal.md) describes the goal and the three
 controller variants: Cartesian impedance, direct RL, and impedance with an RL
 residual.
 
+## Controlled benchmark
+
+The new shared-authority protocol, runtime checks, Residual training and paired
+evaluation workflow are documented in the [execution guide](docs/controlled_benchmark_execution.md)
+and [current results](results/controlled_benchmark/README.md). Direct PPO training
+is excluded from this implementation task. The results below are historical.
+
 ## Final Experimental Results
 
 ### Unified Evaluation

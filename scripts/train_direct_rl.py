@@ -184,6 +184,7 @@ def main():
     parser.add_argument("--contact-reward", action="store_true")
     parser.add_argument("--arm-effort-scale", type=float, default=0.25)
     parser.add_argument("--controlled-benchmark", action="store_true", help="Use the matched training preset in PPO mode and shared actuation in all modes.")
+    parser.add_argument('--benchmark-max-updates', type=int, help='Stop after this many additional updates, preserving resumable benchmark progress.')
     parser.add_argument(
         "--benchmark-budget-multiplier", type=int, choices=(1, 2, 4),
         help="Cumulative Direct RL budget. Use --resume from the preceding benchmark budget for 2 or 4.",
@@ -193,6 +194,8 @@ def main():
     add_launcher_args(parser)
     args = parser.parse_args()
     benchmark = select_training(parser, args, "direct_rl")
+    if args.benchmark_max_updates is not None and (not benchmark or args.benchmark_max_updates < 1):
+        parser.error('--benchmark-max-updates requires benchmark PPO mode and a positive count.')
     if benchmark:
         args.num_envs = benchmark.settings["num_envs"]
         env_kwargs = benchmark.environment_kwargs()
@@ -262,7 +265,7 @@ def main():
             if benchmark:
                 from franka_impedance.rl.benchmark import train_benchmark
 
-                train_benchmark(env, benchmark)
+                train_benchmark(env, benchmark, max_updates=args.benchmark_max_updates)
             elif args.mode == "ppo":
                 train(env, args)
             else:

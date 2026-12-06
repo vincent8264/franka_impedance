@@ -22,6 +22,7 @@ class ResidualGraspCfg(DirectGraspCfg):
     residual_arm_scale: float = 0.02
     residual_finger_effort_n: float = 2.0
     residual_cost: float = 0.002
+    residual_enabled: bool = True
 
 
 class ResidualGraspEnv(DirectGraspEnv):
@@ -63,6 +64,8 @@ class ResidualGraspEnv(DirectGraspEnv):
         }
 
     def _active_residual(self) -> torch.Tensor:
+        if not self.cfg.residual_enabled:
+            return torch.zeros_like(self.residual_actions)
         grasp_start = self.controller.settle_steps + 450
         active = self.controller.ready & (self.episodes.elapsed_steps >= grasp_start)
         return torch.where(active[:, None], self.residual_actions, 0.0)

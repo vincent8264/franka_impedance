@@ -1,6 +1,6 @@
 # ECE 276C 受控基準實驗計畫
 
-目標是讓 Classical Impedance、Direct RL 與 Residual RL 在相同的物理致動能力和測試回合下比較，同時保留各自的控制策略。Phase 1 已實作可選用的共用致動模式。配對訓練和評估仍待執行。[基準設定](../results/controlled_benchmark/config.json)
+目標是讓 Classical Impedance、Direct RL 與 Residual RL 在相同的物理致動能力和測試回合下比較，同時保留各自的控制策略。共用致動、配對訓練、checkpoint/resume 與統一評估流程已實作。最新執行狀態與命令見[執行說明](controlled_benchmark_execution.md)。本次不執行 Direct RL 訓練。[基準設定](../results/controlled_benchmark/config.json)
 
 ## 舊比較的公平性問題
 
@@ -11,7 +11,7 @@
 
 ## Phase 1 共用致動模式
 
-- 在 `eval_cartesian_impedance.py`、`eval_direct_rl.py`、`eval_residual_rl.py`、`train_direct_rl.py` 或 `train_residual_rl.py` 加上 **`--controlled-benchmark`** 即可啟用。預設沿用歷史致動映射。訓練設定與評估指標會記錄 `controlled_benchmark`。這個旗標只設定致動相關參數，配對訓練參數須另外設定。
+- 在 `eval_cartesian_impedance.py`、`eval_direct_rl.py`、`eval_residual_rl.py`、`train_direct_rl.py` 或 `train_residual_rl.py` 加上 **`--controlled-benchmark`** 即可啟用。預設沿用歷史致動映射。訓練設定與評估指標會記錄 `controlled_benchmark`。評估入口的旗標設定共用致動模式；兩個 PPO 訓練入口則同時載入 manifest 的配對訓練參數。新的 `eval_controlled_benchmark.py` 統一處理配對、ON/OFF、OOD 與彙整。
 - 對每個手臂關節，先形成控制力矩（Residual 包含基準與學習修正），加入模型重力補償，並計入阻尼後，再將**總命令**裁切至該關節施力上限的 **±50%**，隨即送到致動器。此模式固定停用額外的環境關節速度阻尼，古典阻抗控制器內部的阻尼保留。若總命令飽和，重力補償也會受限。
 - 主動指關節命令先限制在 **−35 N（閉合）至 +20 N（張開）**。Residual 的基準與學習修正先以牛頓合成，再用同一組上下限及雙指預測行程保護。保護依兩指中較小的預測剩餘行程，在距限位 **2 mm** 內逐步降低命令，預測使用 **兩個控制步**。三種方法皆停用額外主動煞車。送出前再次裁切到共用命令上限與 Panda 實體上限的交集。[共用環境](../scripts/franka_impedance/envs/direct_rl_env.py) · [致動器介面](../scripts/franka_impedance/controllers/effort_control.py)
 - 舊 checkpoint 的觀測與動作維度相容。重現歷史設定時，沿用原設定及不帶旗標的模式。若明確使用旗標載入舊權重，輸出代表新致動映射下的試驗。配對基準仍使用全新訓練的權重。
@@ -33,17 +33,19 @@ Direct RL 與 Residual RL 都從頭訓練。每回合均勻抽樣方塊質量 **
 | Nominal | 0.1–0.5 | 0.20–0.80 |
 | Hard | 0.5–1.3 | 0.08–0.25 |
 | Extreme | 0.8–1.6 | 0.05–0.18 |
-| Held-out | 待定 | 待定 |
+| Held-out | 1.7–2.1 | 0.025–0.045 |
+| Mass shift（僅質量 OOD） | 1.7–2.1 | 0.06–0.22 |
+| Friction shift（僅摩擦 OOD） | 0.7–1.5 | 0.025–0.045 |
 
 - **A. 配對控制器比較**　以條件、種子、環境及回合索引配對，使三種方法使用相同的樣本。四種條件皆回報接觸驗證與幾何成功率、裁切後送出的逐關節手臂力矩與主動指施力，以及各指的方塊法向接觸力。
 - **B. 未知物體屬性的穩健性**　初期維持方塊形狀，策略不接收質量或摩擦係數。宣稱 held-out 的屬性，其抽樣範圍須與訓練範圍完全不相交。單一屬性偏移另行標記。Nominal 的摩擦仍重疊，Hard 和 Extreme 的兩項屬性皆有重疊，因此這三組不能稱為完全分布外。其他物體形狀留待後續。
 - **C. Residual ON/OFF 消融**　兩組載入同一份 Residual RL checkpoint。ON 啟用學習修正，OFF 將所有學習修正歸零。兩組共用相同的古典阻抗基準、施力上限及測試回合，另列獨立 Classical Impedance 作為參照。
 - **D. 延長 Direct RL 訓練**　兩種 RL 先在 **2,457,600** 筆轉移時比較，再從本次全新 Direct RL 的 checkpoint 繼續訓練至累計 **2 倍（600 次更新，4,915,200 筆）**及 **4 倍（1,200 次更新，9,830,400 筆）**。在共同里程碑用同一評估流程評估所有已儲存的 checkpoint。舊的 1,100 次更新 checkpoint 僅供歷史參考。
 
-## 待決定事項與實作順序
+## 原實作順序與最新對照
 
-1. **先驗證 Phase 1。** 已用張量與模擬致動器介面測試最終命令。實際模擬執行時的 Panda 致動上限、古典先驗校準及基準的殘差修正尺度仍待確認。
-2. **再定義訓練與評估規格。** 決定共用 PPO 超參數與方法例外、任務獎勵與殘差正則化、中間 checkpoint 里程碑、held-out 分布、評估種子、回合數與平行環境數，以及施力和接觸力的取樣與彙整方式。
-3. **實作並驗證後再收集資料。** 先確認三種控制路徑的限制一致、測試樣本可配對，以及 OFF 的修正確實歸零。接著執行全新 PPO 配對訓練及 A–C 評估，最後執行 D 的續訓與 checkpoint 評估。
+1. **先驗證 Phase 1。** 張量測試與三種控制路徑的 Newton runtime smoke 已通過；實際 Panda 施力上限為前四軸 87 Nm、後三軸 12 Nm、主動指 70 N，共用命令上限為其手臂 50% 與夾爪 −35/+20 N。
+2. **再定義訓練與評估規格。** PPO、任務獎勵、殘差正則化、checkpoint 里程碑、held-out 與單一屬性分布、種子、回合數、環境數及施力統計方式已納入 manifest 與執行說明。
+3. **實作並驗證後再收集資料。** reward parity、gate timing、OFF 歸零、checkpoint 累計計數與配對檢查已具備 regression tests。真實 Residual checkpoint 載入與 resume 已通過。完整 Residual 訓練與 A–C 中不依賴新 Direct 權重的部分依最新結果目錄追蹤；Direct 訓練與 D 不在本次執行範圍。
 
-目前已有共用致動模式、設定、說明與預留目錄。配對訓練、評估流程及資料蒐集仍待完成。[基準目錄](../results/controlled_benchmark/README.md)
+實作與驗證已擴充至統一評估、ON/OFF、OOD、回歸測試及真實 Newton/RSL-RL checkpoint 檢查。正式評估採種子 123、456、789，每種條件每個種子 32 回合、32 個平行環境；以實際 episode properties 與 canonical draws 驗證配對。Direct 訓練與依賴新 Direct checkpoint 的比較留給後續。[基準目錄](../results/controlled_benchmark/README.md)

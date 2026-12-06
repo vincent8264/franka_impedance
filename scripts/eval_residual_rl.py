@@ -52,6 +52,8 @@ def evaluate(env, args):
                 actor(TensorDict(obs, batch_size=[env.num_envs]), stochastic_output=False)
                 if actor is not None else torch.zeros_like(env.actions)
             )
+            if args.residual_mode == 'off':
+                action = torch.zeros_like(action)
             active = completed < quota
             residual_saturated += ((action.abs() >= 1.0) & active[:, None]).sum(dim=0)
             active_steps += active.sum()
@@ -88,6 +90,7 @@ def evaluate(env, args):
         "controller": "cartesian_impedance_residual",
         "controlled_benchmark": env.cfg.controlled_benchmark,
         "checkpoint": str(args.checkpoint) if args.checkpoint else None,
+        "residual_mode": args.residual_mode,
         "seed": args.seed,
         "mass_range_kg": args.mass_range,
         "friction_range": args.friction_range,
@@ -123,6 +126,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, help="Residual PPO checkpoint; omit for zero residual.")
+    parser.add_argument("--residual-mode", choices=('on', 'off'), default='on')
     parser.add_argument("--episodes", type=int, default=16)
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument("--episode-seconds", type=float, default=12.0)
@@ -167,6 +171,7 @@ def main():
             residual_arm_scale=args.residual_arm_scale,
             residual_finger_effort_n=args.residual_finger_effort,
             residual_cost=args.residual_cost,
+            residual_enabled=args.residual_mode == 'on',
         )
         env = ResidualGraspEnv(cfg)
         try:

@@ -15,6 +15,7 @@ class BenchmarkTraining:
     method: str
     multiplier: int
     resume: Path | None
+    resume_updates: int | None = None
 
     @property
     def settings(self):
@@ -22,7 +23,11 @@ class BenchmarkTraining:
 
     @property
     def start_updates(self):
-        return self.settings["ppo_updates"] * (self.multiplier // 2)
+        return (
+            self.resume_updates
+            if self.resume_updates is not None
+            else self.settings["ppo_updates"] * (self.multiplier // 2)
+        )
 
     @property
     def target_updates(self):
@@ -58,7 +63,9 @@ class BenchmarkTraining:
         )
 
     def transitions(self, updates):
-        return self.settings["num_envs"] * self.settings["rollout_steps_per_env"] * updates
+        return (
+            self.settings["num_envs"] * self.settings["rollout_steps_per_env"] * updates
+        )
 
     def environment_kwargs(self):
         properties = self.settings["object_properties"]
@@ -85,7 +92,9 @@ def select_training(parser, args, method):
     multiplier = getattr(args, "benchmark_budget_multiplier", None)
     if not args.controlled_benchmark:
         if multiplier is not None:
-            parser.error("--benchmark-budget-multiplier requires --controlled-benchmark.")
+            parser.error(
+                "--benchmark-budget-multiplier requires --controlled-benchmark."
+            )
         return None
     if getattr(args, "mode", "ppo") != "ppo":
         if multiplier is not None:
@@ -93,40 +102,89 @@ def select_training(parser, args, method):
         return None
     if getattr(args, "output_dir", None) is not None:
         parser.error("Controlled benchmark runs allocate their own output directory.")
-    if getattr(args, "distributed", False) or int(os.environ.get("WORLD_SIZE", "1")) != 1:
+    if (
+        getattr(args, "distributed", False)
+        or int(os.environ.get("WORLD_SIZE", "1")) != 1
+    ):
         parser.error("Use one training process for the configured environment budget.")
 
     multiplier = multiplier or 1
-    if multiplier == 1 and args.resume:
-        parser.error("The matched budget requires fresh initialization.")
     if multiplier != 1 and (
         method != "direct_rl" or not args.resume or not args.resume.is_file()
     ):
-        parser.error("Extended training requires an existing Direct RL benchmark checkpoint via --resume.")
+        parser.error(
+            "Extended training requires an existing Direct RL benchmark checkpoint via --resume."
+        )
     resume = args.resume.resolve() if args.resume else None
+    if resume and not resume.is_file():
+        parser.error(f"Checkpoint does not exist: {resume}")
     manifest = json.loads((BENCHMARK_DIR / "config.json").read_text(encoding="utf-8"))
-    benchmark = BenchmarkTraining(manifest, method, multiplier, resume)
+    completed = None
+    if resume:
+        import torch
+
+        info = (
+            torch.load(resume, weights_only=True, map_location="cpu").get("infos") or {}
+        )
+        completed = info.get("completed_updates")
+        allowed_budgets = (
+            {multiplier, multiplier // 2} if method == "direct_rl" else {1}
+        )
+        if (
+            info.get("method") != method
+            or info.get("budget_multiplier") not in allowed_budgets
+            or not isinstance(completed, int)
+            or completed <= 0
+        ):
+            parser.error(
+                "Resume requires a checkpoint from this benchmark method and budget."
+            )
+        base = manifest["training"]["ppo_updates"]
+        if not base * (multiplier // 2) <= completed < base * multiplier:
+            parser.error(
+                "Resume checkpoint must precede the target and complete the preceding budget."
+            )
+        if (
+            info["budget_multiplier"] != multiplier
+            and completed != base * info["budget_multiplier"]
+        ):
+            parser.error(
+                "A continuation into a larger budget requires the final checkpoint of the preceding budget."
+            )
+    benchmark = BenchmarkTraining(manifest, method, multiplier, resume, completed)
     settings = benchmark.settings
-    if settings["episode_horizon_s"] != manifest["shared_control"]["episode"]["timeout_s"]:
+    if (
+        settings["episode_horizon_s"]
+        != manifest["shared_control"]["episode"]["timeout_s"]
+    ):
         parser.error("The training horizon disagrees with the shared episode timeout.")
     if benchmark.checkpoint_interval < 1:
         parser.error("The benchmark checkpoint interval must be positive.")
     if any(
-        prop["distribution"] != "uniform" for prop in settings["object_properties"].values()
+        prop["distribution"] != "uniform"
+        for prop in settings["object_properties"].values()
     ):
         parser.error("Benchmark object properties must use uniform sampling.")
     base_budget = benchmark.transitions(settings["ppo_updates"])
     if not (
-        base_budget == settings["environment_transitions"]
+        base_budget
+        == settings["environment_transitions"]
         == settings["checkpoints"]["matched_budget_milestone"]
     ):
-        parser.error("The configured transition budget disagrees with the PPO rollout dimensions.")
+        parser.error(
+            "The configured transition budget disagrees with the PPO rollout dimensions."
+        )
     if multiplier != 1:
-        extended = manifest["evaluation"]["experiments"]["D_extended_direct_rl_training"]
+        extended = manifest["evaluation"]["experiments"][
+            "D_extended_direct_rl_training"
+        ]
         budgets = extended["direct_rl_cumulative_budgets"]
         budget = next(item for item in budgets if item["multiplier"] == multiplier)
-        if (benchmark.target_updates, benchmark.transitions(benchmark.target_updates)) != (
-            budget["ppo_updates"], budget["environment_transitions"]
-        ):
-            parser.error("The extended transition budget disagrees with the PPO rollout dimensions.")
+        if (
+            benchmark.target_updates,
+            benchmark.transitions(benchmark.target_updates),
+        ) != (budget["ppo_updates"], budget["environment_transitions"]):
+            parser.error(
+                "The extended transition budget disagrees with the PPO rollout dimensions."
+            )
     return benchmark

@@ -1,0 +1,17 @@
+{
+  "date_local": "2026-12-05",
+  "direct_training_updates": 0,
+  "residual_updates": 300,
+  "residual_transitions": 2457600,
+  "regression_tests_passed": 28,
+  "formal_evaluation_jobs": 144,
+  "formal_evaluation_episodes": 4608,
+  "primary_comparison_episodes": 1728,
+  "milestone_evaluation_episodes": 2880,
+  "off_nonzero_correction_steps": 0,
+  "final_on_nonzero_correction_steps": 299287,
+  "experiment_A": "Classical and Residual complete; Direct requires the excluded fresh training checkpoint",
+  "experiment_B": "complete: joint held-out and separate mass/friction shifts",
+  "experiment_C": "complete: same checkpoint, paired ON/OFF, Classical reference",
+  "experiment_D": "workflow and cumulative budgets implemented; Direct training/continuations excluded by user"
+}
