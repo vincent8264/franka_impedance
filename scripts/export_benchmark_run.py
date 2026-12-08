@@ -78,8 +78,9 @@ def main():
             entropy_loss="Mean entropy loss",
             action_std="Mean action std",
             task_reward="Benchmark/task_reward_mean",
-            residual_penalty="Benchmark/residual_penalty_mean",
         )
+        if cfg.get("method") == "residual_rl":
+            fields["residual_penalty"] = "Benchmark/residual_penalty_mean"
         for index, block in zip(sections[::2], sections[1::2], strict=True):
             row = dict(completed_updates=int(index) + 1)
             for key, label in fields.items():
