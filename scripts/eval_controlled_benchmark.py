@@ -44,7 +44,17 @@ def main():
         action="store_true",
         help="Label partial-budget checkpoints as preliminary.",
     )
+    parser.add_argument(
+        "--direct-training-episode-horizon-s",
+        type=float,
+        help="Verify Direct RL checkpoints trained with an ablated horizon (evaluation stays 12s).",
+    )
     args = parser.parse_args()
+    if (
+        args.direct_training_episode_horizon_s is not None
+        and args.direct_training_episode_horizon_s <= 0
+    ):
+        parser.error("--direct-training-episode-horizon-s must be positive.")
     manifest = load_protocol()
     if args.resume_output and args.output:
         parser.error("Use --output or --resume-output, not both.")
@@ -80,7 +90,14 @@ def main():
                         else "direct_rl"
                     )
                     identity = checkpoint_identity(
-                        job["checkpoint"], method, allow_partial=existing["preliminary"]
+                        job["checkpoint"],
+                        method,
+                        allow_partial=existing["preliminary"],
+                        training_episode_horizon_s=(
+                            args.direct_training_episode_horizon_s
+                            if method == "direct_rl"
+                            else None
+                        ),
                     )
                     if identity["sha256"] != job["checkpoint_sha256"]:
                         parser.error(
@@ -90,7 +107,16 @@ def main():
             jobs = None
         checkpoints = {
             method: [
-                checkpoint_identity(p, method, allow_partial=args.allow_partial)
+                checkpoint_identity(
+                    p,
+                    method,
+                    allow_partial=args.allow_partial,
+                    training_episode_horizon_s=(
+                        args.direct_training_episode_horizon_s
+                        if method == "direct_rl"
+                        else None
+                    ),
+                )
                 for p in paths
             ]
             for method, paths in [
