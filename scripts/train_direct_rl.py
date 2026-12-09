@@ -189,6 +189,10 @@ def main():
         "--benchmark-budget-multiplier", type=int, choices=(1, 2, 4),
         help="Cumulative Direct RL budget. Use --resume from the preceding benchmark budget for 2 or 4.",
     )
+    parser.add_argument(
+        "--benchmark-episode-horizon-s", type=float,
+        help="Single-factor ablation: override Direct RL training episode horizon (s).",
+    )
     parser.add_argument("--joint-damping", type=float, default=1.5)
     add_property_args(parser)
     add_launcher_args(parser)

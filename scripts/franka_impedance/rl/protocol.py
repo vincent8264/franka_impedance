@@ -29,7 +29,9 @@ def load_protocol():
     return manifest
 
 
-def checkpoint_identity(path, method, *, allow_partial=False):
+def checkpoint_identity(
+    path, method, *, allow_partial=False, training_episode_horizon_s=None
+):
     import torch
 
     path = Path(path).resolve()
@@ -63,8 +65,15 @@ def checkpoint_identity(path, method, *, allow_partial=False):
         )
     from franka_impedance.cfg.grasp_reward import VERTICAL_GRASP_COEFFICIENTS
 
+    training_protocol = dict(training)
+    if training_episode_horizon_s is not None:
+        if method != "direct_rl":
+            raise ValueError(
+                "Training episode horizon override is only supported for direct_rl."
+            )
+        training_protocol["episode_horizon_s"] = float(training_episode_horizon_s)
     protocol = dict(
-        training=manifest["training"],
+        training=training_protocol,
         shared_control=manifest["shared_control"],
         task_reward_coefficients=VERTICAL_GRASP_COEFFICIENTS,
     )

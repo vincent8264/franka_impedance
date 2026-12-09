@@ -90,16 +90,30 @@ class BenchmarkTraining:
 def select_training(parser, args, method):
     """Resolve the same preset in both trainers before launching the simulator."""
     multiplier = getattr(args, "benchmark_budget_multiplier", None)
+    horizon_override = getattr(args, "benchmark_episode_horizon_s", None)
     if not args.controlled_benchmark:
         if multiplier is not None:
             parser.error(
                 "--benchmark-budget-multiplier requires --controlled-benchmark."
             )
+        if horizon_override is not None:
+            parser.error(
+                "--benchmark-episode-horizon-s requires --controlled-benchmark."
+            )
         return None
     if getattr(args, "mode", "ppo") != "ppo":
         if multiplier is not None:
             parser.error("--benchmark-budget-multiplier requires --mode ppo.")
+        if horizon_override is not None:
+            parser.error("--benchmark-episode-horizon-s requires --mode ppo.")
         return None
+    if horizon_override is not None:
+        if method != "direct_rl":
+            parser.error(
+                "--benchmark-episode-horizon-s is only supported for direct_rl."
+            )
+        if horizon_override <= 0:
+            parser.error("--benchmark-episode-horizon-s must be positive.")
     if getattr(args, "output_dir", None) is not None:
         parser.error("Controlled benchmark runs allocate their own output directory.")
     if (
@@ -119,6 +133,8 @@ def select_training(parser, args, method):
     if resume and not resume.is_file():
         parser.error(f"Checkpoint does not exist: {resume}")
     manifest = json.loads((BENCHMARK_DIR / "config.json").read_text(encoding="utf-8"))
+    if horizon_override is not None:
+        manifest["training"]["episode_horizon_s"] = float(horizon_override)
     completed = None
     if resume:
         import torch
@@ -154,7 +170,8 @@ def select_training(parser, args, method):
     benchmark = BenchmarkTraining(manifest, method, multiplier, resume, completed)
     settings = benchmark.settings
     if (
-        settings["episode_horizon_s"]
+        horizon_override is None
+        and settings["episode_horizon_s"]
         != manifest["shared_control"]["episode"]["timeout_s"]
     ):
         parser.error("The training horizon disagrees with the shared episode timeout.")
