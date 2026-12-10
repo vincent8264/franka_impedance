@@ -4,16 +4,54 @@ The [project proposal](docs/proposal.md) describes the goal and the three
 controller variants: Cartesian impedance, direct RL, and impedance with an RL
 residual.
 
-## Controlled benchmark
+## Controlled benchmark (Experiments A-D and 4s horizon ablation)
 
-The new shared-authority protocol, runtime checks, Residual training and paired
-evaluation workflow are documented in the [execution guide](docs/controlled_benchmark_execution.md)
-and [current results](results/controlled_benchmark/README.md). Direct PPO training
-is excluded from this implementation task. The results below are historical.
+The shared-authority protocol, runtime checks, full three-method evaluations
+(Classical, Residual ON/OFF, and Direct RL 1x/2x/4x), and the single-factor
+Direct RL `4s` training horizon ablation are documented in the
+[execution guide](docs/controlled_benchmark_execution.md),
+[benchmark README](results/controlled_benchmark/README.md),
+[all-method summary CSV](results/controlled_benchmark/summary_all_methods_20261207/summary.csv),
+and [execution status](results/controlled_benchmark/execution_status.json).
 
-## Final Experimental Results
+All controllers share identical actuation limits (35 N nominal gripper / 50%
+total arm torque envelope), paired canonical object-property draws, and the
+canonical 12 s evaluation horizon (96 episodes per condition across seeds
+123/456/789; contact-verified and geometric success counts matched identically).
 
-### Unified Evaluation
+| Condition | Classical (35 N) | Residual OFF (1x) | Residual ON (1x) | Direct RL 12s (1x / 2x / 4x) | Direct RL 4s Ablation (1x) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nominal | 96/96 | 96/96 | 96/96 | 0/96 | 0/96 |
+| Hard | 96/96 | 96/96 | 96/96 | 0/96 | 0/96 |
+| Extreme | 77/96 | 77/96 | 64/96 | 0/96 | 0/96 |
+| Held-out (both) | 0/96 | 0/96 | 0/96 | 0/96 | 0/96 |
+| Mass shift | 0/96 | 0/96 | 0/96 | 0/96 | 0/96 |
+| Friction shift | 96/96 | 96/96 | 75/96 | 0/96 | 0/96 |
+
+- **Classical vs. Residual (Experiments A-C):** Under equalized 35 N / 50% arm
+  torque limits, learned residual corrections at the predeclared 300-update
+  endpoint reduced success on Extreme (`77/96 -> 64/96`) and Friction shift
+  (`96/96 -> 75/96`) relative to Classical and same-checkpoint Residual OFF.
+  Heavy OOD payloads (`1.7-2.1 kg` in Mass shift and Held-out) yield `0/96`
+  across all controllers.
+- **Direct RL 1x / 2x / 4x and 4s ablation (Experiment D):** Model-free Direct
+  RL achieved `0/96` across all canonical budgets (`2.46M` / `4.92M` / `9.83M`
+  transitions) and under the `4s` training horizon ablation (3x more resets).
+  Diagnostics show positive (opening) mean finger effort across all variants,
+  indicating a closure-and-lifting exploration bottleneck under the shared
+  minimal reward; extending `12s` training to `4x` causes critic divergence
+  (`value_loss = 7.29`) and joint-2 torque saturation (`~40.5 Nm`).
+- **Totals and tests:** 198 canonical evaluation jobs (6,336 episodes) plus 18
+  horizon-ablation jobs (576 episodes) = 216 jobs (6,912 episodes total). All
+  28 simulator-free unit/regression tests pass via
+  `python -m unittest discover -s tests -v`.
+
+The sections below retain earlier pre-benchmark evaluations and targeted
+ablations for provenance.
+
+## Historical and Ablation Results
+
+### Unified Evaluation (Pre-benchmark)
 
 The three controllers were evaluated at 120 Hz with eight Newton substeps,
 a 12-second timeout, seed 123, and 32 episodes per tier across four parallel
@@ -91,7 +129,7 @@ For RL training dependencies: `uv sync --locked --extra rsl-rl`.
 
 Run the project scripts from the Isaac Lab checkout so `uv` uses its environment.
 In the commands below, replace `{project root}` with the absolute path to this
-repository (for example, `C:\Users\user\Documents\ECE 276C\franka_impedance`).
+repository (for example, `C:\path\to\franka_impedance`).
 
 ```powershell
 uv run --locked python "{project root}\scripts\run_grasp_scene.py" --viz newton_gl
@@ -120,7 +158,7 @@ seven arm actions by a configurable fraction of each joint's effort limit,
 adds gravity feedforward, and subtracts velocity-proportional damping. The
 shared effort interface clips the resulting torque to the joint effort
 limits. The eighth action commands the driven finger, with nominal
-full-action efforts of +20 N to open and −35 N to close. Finger joint-limit
+full-action efforts of +20 N to open and -35 N to close. Finger joint-limit
 protection can reduce the nominal effort before the actuator effort clamp.
 
 Evidence from the archived Direct RL evaluation supports gravity feedforward
@@ -129,9 +167,8 @@ setting used in historical training. See the [archived results](results/README.m
 
 The authored cube is 0.2 kg with friction 0.5; episode resets randomize both
 properties by default as described below. The rollout test shortens the episode
-to one second to exercise timeout
-and automatic resets. Its success test moves the cube to a scripted height to
-exercise the shared 0.5-second clearance check.
+to one second to exercise timeout and automatic resets. Its success test moves
+the cube to a scripted height to exercise the shared 0.5-second clearance check.
 
 The contact test uses scripted cube and table placements to check Newton's
 filtered normal forces. With `--contact-reward`, lift shaping requires
@@ -156,9 +193,9 @@ Train with contact reward and evaluate both baselines over the default
 distribution and seed:
 
 ```powershell
-uv run --locked python "{project root}\\scripts\\train_direct_rl.py" --mode ppo --contact-reward --viz none
-uv run --locked python "{project root}\\scripts\\eval_direct_rl.py" --checkpoint "{checkpoint}" --episodes 16 --seed 42 --viz none
-uv run --locked python "{project root}\\scripts\\eval_cartesian_impedance.py" --episodes 16 --seed 42 --viz none
+uv run --locked python "{project root}\scripts\train_direct_rl.py" --mode ppo --contact-reward --viz none
+uv run --locked python "{project root}\scripts\eval_direct_rl.py" --checkpoint "{checkpoint}" --episodes 16 --seed 42 --viz none
+uv run --locked python "{project root}\scripts\eval_cartesian_impedance.py" --episodes 16 --seed 42 --viz none
 ```
 
 Newton uses one friction value rather than separate static and dynamic values.
@@ -179,7 +216,7 @@ It settles the cube for 36 steps, then approaches, descends, closes, lifts, and
 holds on a timed trajectory planned once from the settled cube position. A
 Cartesian spring and damper produces arm torques through the hand Jacobian.
 The shared environment adds model gravity compensation. The standalone
-evaluator defaults to +20 N to open the gripper and −35 N to close it before
+evaluator defaults to +20 N to open the gripper and -35 N to close it before
 finger joint-limit protection. The 35 N nominal maximum closing effort can
 be reduced near the finger joint limits. The effort sent to the actuator
 reflects both that protection and the final actuator effort clamp. The
@@ -198,8 +235,8 @@ For one episode of step-level diagnostics, use `--episodes 1 --num-envs 1
 prints the same success, return, and action-saturation metrics as the Direct RL
 evaluator. In the historical seed-42 evaluations, the fixed controller
 achieved 16/16 under the default property ranges and 13/16 contact-verified
-success under the heavier, lower-friction challenge range (0.5–1.3 kg,
-0.08–0.25 friction). The challenge JSON does not identify the code revision
+success under the heavier, lower-friction challenge range (0.5-1.3 kg,
+0.08-0.25 friction). The challenge JSON does not identify the code revision
 or record the substep count and nominal closing effort. [Historical challenge JSON](results/cartesian_impedance_challenge_seed42_16episodes.json)
 
 ## Impedance with residual RL
@@ -215,10 +252,12 @@ describes the trained policy's lift-phase gating, action scales, and results.
 ## Entry points
 
 - [run_grasp_scene.py](scripts/run_grasp_scene.py): launch and step the scene.
-- [train_direct_rl.py](scripts/train_direct_rl.py): Direct RL rollout, contact probes, and PPO smoke test.
+- [train_direct_rl.py](scripts/train_direct_rl.py): Direct RL rollout, contact probes, and PPO training (including `--controlled-benchmark` and `--benchmark-episode-horizon-s`).
 - [eval_direct_rl.py](scripts/eval_direct_rl.py): evaluate a saved Direct RL policy.
-- [eval_cartesian_impedance.py](scripts/eval_cartesian_impedance.py): Baseline evaluation and diagnostics.
+- [eval_cartesian_impedance.py](scripts/eval_cartesian_impedance.py): baseline evaluation and diagnostics.
 - [train_residual_rl.py](scripts/train_residual_rl.py) and [eval_residual_rl.py](scripts/eval_residual_rl.py): residual PPO training and evaluation.
+- [export_benchmark_run.py](scripts/export_benchmark_run.py): archive training curves, configs, and SHA-256 checkpoint manifests.
+- [plot_controlled_benchmark_figures.py](scripts/plot_controlled_benchmark_figures.py): regenerate publication-ready PNG and PDF benchmark figures.
 - [validate_grasp_physics.py](scripts/validate_grasp_physics.py): scripted nominal grasp validation with measured applied effort.
 - [diagnose_grasp_handoff.py](scripts/diagnose_grasp_handoff.py) and [diagnose_gripper_limits.py](scripts/diagnose_gripper_limits.py): specialized diagnostics.
 
@@ -228,3 +267,9 @@ Reusable code lives in [scripts/franka_impedance](scripts/franka_impedance):
 `diagnostics` the recorders, and `testing` the smoke fixtures. This follows
 Isaac Lab's separation of runnable scripts and task modules while keeping the
 package importable when scripts are run by path, without an installation step.
+
+Run all 28 simulator-free regression tests from the repository root:
+
+```powershell
+python -m unittest discover -s tests -v
+```
