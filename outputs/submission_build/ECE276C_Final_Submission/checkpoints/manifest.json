@@ -1,0 +1,23 @@
+{
+  "residual_final.pt": {
+    "path": "checkpoints/residual_final.pt",
+    "origin": "results/controlled_benchmark/residual_rl/training_20261205 (300 updates, 1x)",
+    "size_mb": 1.32,
+    "sha256": "8492f03346113d8bf316735cd13917fc0873eb4b2b51d27142bee4aec4fd9e3d",
+    "matches_expected_sha256": true
+  },
+  "direct_controlled.pt": {
+    "path": "checkpoints/direct_controlled.pt",
+    "origin": "results/controlled_benchmark/direct_rl/training_1x_20261207 (300 updates, 12s 1x)",
+    "size_mb": 1.25,
+    "sha256": "597f7587b8d178bbe056a9628d1231a21d95d449e9e3fe64d8986157aec2f088",
+    "matches_expected_sha256": true
+  },
+  "direct_alternative.pt": {
+    "path": "checkpoints/direct_alternative.pt",
+    "origin": "results/training_distribution_ablation (original baseline policy)",
+    "size_mb": 1.244,
+    "sha256": "61f57f2700e2a65a8d49a76c37389723d9d359618c75939c500eea653ad10fe3",
+    "matches_expected_sha256": true
+  }
+}
